@@ -6,6 +6,25 @@
 
 using namespace ocudu;
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+
+#define CALL_JBPF_HOOK(hook_fn, ...) {                           \
+  struct jbpf_rlc_ctx_info jbpf_ctx = {0}; \
+  jbpf_ctx.ctx_id = 0;   \
+  jbpf_ctx.gnb_du_id = (uint64_t)gnb_du_id;\
+  jbpf_ctx.du_ue_index = ue_index;\
+  jbpf_ctx.is_srb = rb_id.is_srb();\
+  jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) \
+                                   : drb_id_to_uint(rb_id.get_drb_id());\
+  jbpf_ctx.direction = JBPF_UL; \
+  jbpf_ctx.rlc_mode = JBPF_RLC_MODE_UM;   \
+  jbpf_ctx.u.um_rx.window_num_pkts = (uint32_t)rx_window.size();   \
+  hook_fn(&jbpf_ctx, ##__VA_ARGS__); \
+}
+
+#endif
+
 rlc_rx_um_entity::rlc_rx_um_entity(gnb_du_id_t                       gnb_du_id,
                                    du_ue_index_t                     ue_index,
                                    rb_id_t                           rb_id,
@@ -34,6 +53,10 @@ rlc_rx_um_entity::rlc_rx_um_entity(gnb_du_id_t                       gnb_du_id,
     reassembly_timer.set(std::chrono::milliseconds(cfg.t_reassembly), [this]() { on_expired_reassembly_timer(); });
   }
   logger.log_info("RLC UM configured. {}", cfg);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_ul_creation);
+#endif
 }
 
 // TS 38.322 v16.2.0 Sec. 5.2.3.2.2
@@ -75,6 +98,9 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
     logger.log_info("RX SDU. sdu_len={}", sdu.value().length());
     metrics.metrics_add_sdus(1, sdu.value().length());
     auto latency = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
+#ifdef JBPF_ENABLED
+    CALL_JBPF_HOOK(hook_rlc_ul_sdu_delivered, header.sn, sdu.value().length(), latency.count());
+#endif
     metrics.metrics_add_sdu_latency(latency.count() / 1000);
     upper_dn.on_new_sdu(std::move(sdu.value()));
     // Nothing else to do here ...
@@ -112,6 +138,9 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
       logger.log_info("RX SDU. sn={} sdu_len={}", header.sn, sdu.value().length());
       auto latency = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
                                                                           sdu_info.time_of_arrival);
+#ifdef JBPF_ENABLED
+      CALL_JBPF_HOOK(hook_rlc_ul_sdu_delivered, header.sn, sdu.value().length(), latency.count());
+#endif
       metrics.metrics_add_sdu_latency(latency.count() / 1000);
       metrics.metrics_add_sdus(1, sdu.value().length());
       upper_dn.on_new_sdu(std::move(sdu.value()));
@@ -259,6 +288,10 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
           "Started reassembly_timer at sn={}, updated rx_timer_trigger={}.", header.sn, st.rx_timer_trigger);
     }
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_ul_rx_pdu, JBPF_RLC_PDUTYPE_DATA, (uint32_t)buf.length());
+#endif
 }
 
 bool rlc_rx_um_entity::handle_segment_data_sdu(const rlc_um_pdu_header& header, byte_buffer_slice payload)
@@ -283,6 +316,9 @@ bool rlc_rx_um_entity::handle_segment_data_sdu(const rlc_um_pdu_header& header, 
   }
   rlc_rx_um_sdu_info& rx_sdu = rx_window[header.sn];
   if (new_sdu_added) {
+#ifdef JBPF_ENABLED
+    CALL_JBPF_HOOK(hook_rlc_ul_sdu_recv_started, header.sn);
+#endif
     rx_sdu.time_of_arrival = std::chrono::steady_clock::now();
   }
 

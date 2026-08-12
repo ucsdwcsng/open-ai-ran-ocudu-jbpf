@@ -45,6 +45,13 @@ public:
         capacity);
   }
 
+#ifdef JBPF_ENABLED
+  /// Runtime buffer-limit control (dynamic buffer management via the
+  /// rlc_dl_ctrl jbpf control hook). Safe to call from the hook thread.
+  void     set_byte_limit(uint32_t v) { byte_limit.store(v, std::memory_order_relaxed); }
+  uint32_t get_byte_limit() const { return byte_limit.load(std::memory_order_relaxed); }
+#endif
+
   /// \brief Writes an RLC SDU (with optional PDCP SN) to the queue, if possible.
   ///
   /// This function may be called by the upper-layer thread.
@@ -339,7 +346,13 @@ private:
   rlc_bearer_logger& logger;
 
   const uint32_t capacity;
+#ifdef JBPF_ENABLED
+  // Runtime-mutable via set_byte_limit() so an xApp can do dynamic buffer
+  // management through the rlc_dl_ctrl control hook. Was const.
+  std::atomic<uint32_t> byte_limit;
+#else
   const uint32_t byte_limit;
+#endif
 
   /// Combined atomic state of the queue reflecting the number of SDUs and the number of bytes.
   /// Upper 32 bit: n_sdus; Lower 32 bit: n_bytes

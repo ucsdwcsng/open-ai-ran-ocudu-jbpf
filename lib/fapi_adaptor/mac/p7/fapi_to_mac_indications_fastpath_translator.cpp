@@ -10,6 +10,15 @@
 #include "ocudu/fapi/p7/messages/uci_indication.h"
 #include "ocudu/ocudulog/ocudulog.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(fapi_rx_data_indication);
+DEFINE_JBPF_HOOK(fapi_crc_indication);
+DEFINE_JBPF_HOOK(fapi_uci_indication);
+DEFINE_JBPF_HOOK(fapi_srs_indication);
+DEFINE_JBPF_HOOK(fapi_rach_indication);
+#endif
+
 using namespace ocudu;
 using namespace fapi_adaptor;
 
@@ -79,6 +88,10 @@ fapi_to_mac_indications_fastpath_translator::fapi_to_mac_indications_fastpath_tr
 
 void fapi_to_mac_indications_fastpath_translator::on_rx_data_indication(const fapi::rx_data_indication& msg)
 {
+#ifdef JBPF_ENABLED
+  hook_fapi_rx_data_indication(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   mac_rx_data_indication indication;
   indication.sl_rx      = msg.slot;
   indication.cell_index = to_du_cell_index(sector_id);
@@ -105,6 +118,10 @@ void fapi_to_mac_indications_fastpath_translator::on_rx_data_indication(const fa
 
 void fapi_to_mac_indications_fastpath_translator::on_crc_indication(const fapi::crc_indication& msg)
 {
+#ifdef JBPF_ENABLED
+  hook_fapi_crc_indication(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   mac_crc_indication_message indication;
   indication.sl_rx = msg.slot;
 
@@ -226,6 +243,10 @@ static void convert_fapi_to_mac_pucch_f2_f3_f4_uci_ind(mac_uci_pdu::pucch_f2_or_
 
 void fapi_to_mac_indications_fastpath_translator::on_uci_indication(const fapi::uci_indication& msg)
 {
+#ifdef JBPF_ENABLED
+  hook_fapi_uci_indication(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   mac_uci_indication_message mac_msg;
   mac_msg.sl_rx = msg.slot;
 
@@ -258,6 +279,10 @@ void fapi_to_mac_indications_fastpath_translator::on_uci_indication(const fapi::
 
 void fapi_to_mac_indications_fastpath_translator::on_srs_indication(const fapi::srs_indication& msg)
 {
+#ifdef JBPF_ENABLED
+  hook_fapi_srs_indication(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   mac_srs_indication_message mac_msg;
   mac_msg.sl_rx = msg.slot;
 
@@ -283,6 +308,10 @@ void fapi_to_mac_indications_fastpath_translator::on_srs_indication(const fapi::
 
 void fapi_to_mac_indications_fastpath_translator::on_rach_indication(const fapi::rach_indication& msg)
 {
+#ifdef JBPF_ENABLED
+  hook_fapi_rach_indication(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   mac_rach_indication indication;
   indication.slot_rx = msg.slot;
 

@@ -7,6 +7,28 @@
 #include "ocudu/ran/pdcp/pdcp_sn_util.h"
 #include "ocudu/ran/pdsch/pdsch_constants.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+
+#define CALL_JBPF_HOOK(hook_fn, ...) {                           \
+  struct jbpf_rlc_ctx_info jbpf_ctx = {0};  \
+  jbpf_ctx.ctx_id = 0; \
+  jbpf_ctx.gnb_du_id = (uint64_t)gnb_du_id;\
+  jbpf_ctx.du_ue_index = ue_index;\
+  jbpf_ctx.is_srb = rb_id.is_srb();\
+  jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) \
+                                   : drb_id_to_uint(rb_id.get_drb_id());\
+  jbpf_ctx.direction = JBPF_DL; \
+  jbpf_ctx.rlc_mode = JBPF_RLC_MODE_UM; \
+  jbpf_ctx.u.um_tx.sdu_queue_info = {                             \
+      true, \
+      sdu_queue.get_state().n_sdus,                             \
+      sdu_queue.get_state().n_bytes};                           \
+  hook_fn(&jbpf_ctx, ##__VA_ARGS__); \
+}
+
+#endif
+
 using namespace ocudu;
 
 rlc_tx_um_entity::rlc_tx_um_entity(gnb_du_id_t                          du_id,
@@ -52,6 +74,10 @@ rlc_tx_um_entity::rlc_tx_um_entity(gnb_du_id_t                          du_id,
                rb_id);
 
   logger.log_info("RLC UM configured. {}", cfg);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_dl_creation);
+#endif
 }
 
 // TS 38.322 v16.2.0 Sec. 5.2.2.1
@@ -82,6 +108,10 @@ void rlc_tx_um_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
     logger.log_info("Dropped SDU. sdu_len={} pdcp_sn={} {}", sdu_length, sdu_.pdcp_sn, sdu_queue.get_state());
     metrics_high.metrics_add_lost_sdus(1);
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_dl_new_sdu, sdu_.buf.length(), sdu_.pdcp_sn.has_value() ? sdu_.pdcp_sn.value() : 0, false);
+#endif
 }
 
 // TS 38.322 v16.2.0 Sec. 5.4
@@ -109,9 +139,15 @@ void rlc_tx_um_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
   for (uint32_t pdcp_sn = pdcp_sn_start; pdcp_sn != pdcp_sn_end; pdcp_sn = (pdcp_sn + 1) & pdcp_sn_mask) {
     if (sdu_queue.try_discard(pdcp_sn)) {
       nof_ok++;
+#ifdef JBPF_ENABLED
+      CALL_JBPF_HOOK(hook_rlc_dl_discard_sdu, pdcp_sn, true);
+#endif
     } else {
       nof_fail++;
       logger.log_info("Could not discard SDU. pdcp_sn={}", pdcp_sn);
+#ifdef JBPF_ENABLED
+      CALL_JBPF_HOOK(hook_rlc_dl_discard_sdu, pdcp_sn, false);
+#endif
     }
   }
   metrics_high.metrics_add_discard(nof_ok);
@@ -163,6 +199,11 @@ size_t rlc_tx_um_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
       // - If the value of the desired buffer size is 0, the hosting node shall stop sending any data per bearer.
       // - If the value of the desired buffer size in b) above is greater than 0, (...) the hosting node may send up to
       //   this amount of data per bearer beyond the "Highest Transmitted NR PDCP SN" for RLC UM.
+#ifdef JBPF_ENABLED
+      auto latency = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+                                                                          sdu.time_of_arrival);
+      CALL_JBPF_HOOK(hook_rlc_dl_sdu_send_started, sdu.pdcp_sn.value(), false, (uint64_t)latency.count());
+#endif
       upper_dn.on_transmitted_sdu(sdu.pdcp_sn.value(), cfg.queue_size_bytes);
     }
   }
@@ -213,6 +254,12 @@ size_t rlc_tx_um_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
 
   // Release SDU if needed
   if (header.si == rlc_si_field::full_sdu || header.si == rlc_si_field::last_segment) {
+#ifdef JBPF_ENABLED
+    auto latency =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sdu.time_of_arrival);
+    CALL_JBPF_HOOK(hook_rlc_dl_sdu_send_completed, sdu.pdcp_sn.has_value() ? sdu.pdcp_sn.value() : 0, false,
+                    (uint64_t)latency.count());
+#endif
     // Recycle SDU buffer in non real-time UE executor
     if (!ue_executor.defer([sdu = std::move(sdu.buf)]() mutable {
           // leaving this scope will implicitly delete the SDU
@@ -254,6 +301,10 @@ size_t rlc_tx_um_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - pull_begin);
     metrics_low.metrics_add_pdu_latency_ns(pdu_latency.count());
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_dl_tx_pdu, JBPF_RLC_PDUTYPE_DATA, (uint32_t)pdu_size);
+#endif
 
   return pdu_size;
 }

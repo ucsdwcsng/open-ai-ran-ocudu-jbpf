@@ -6,6 +6,30 @@
 #include "ocudu/adt/scope_exit.h"
 #include "ocudu/instrumentation/traces/up_traces.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(rlc_ul_creation);
+DEFINE_JBPF_HOOK(rlc_ul_deletion);
+DEFINE_JBPF_HOOK(rlc_ul_rx_pdu);
+DEFINE_JBPF_HOOK(rlc_ul_sdu_recv_started);
+DEFINE_JBPF_HOOK(rlc_ul_sdu_delivered);
+
+#define CALL_JBPF_HOOK(hook_fn, ...)  {                          \
+    struct jbpf_rlc_ctx_info jbpf_ctx = {0};\
+    jbpf_ctx.ctx_id = 0;    \
+    jbpf_ctx.gnb_du_id = (uint64_t)gnb_du_id;\
+    jbpf_ctx.du_ue_index = ue_index;\
+    jbpf_ctx.is_srb = rb_id.is_srb();\
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) \
+                                    : drb_id_to_uint(rb_id.get_drb_id());\
+    jbpf_ctx.direction = JBPF_UL; \
+    jbpf_ctx.rlc_mode = JBPF_RLC_MODE_AM; \
+    jbpf_ctx.u.am_rx.window_num_pkts = (uint32_t)rx_window.size();   \
+    hook_fn(&jbpf_ctx, ##__VA_ARGS__);\
+}
+
+#endif
+
 using namespace ocudu;
 
 rlc_rx_am_entity::rlc_rx_am_entity(gnb_du_id_t                       gnb_du_id,
@@ -70,6 +94,10 @@ rlc_rx_am_entity::rlc_rx_am_entity(gnb_du_id_t                       gnb_du_id,
   status_report_size.store(init_status_for_exchange.get_packed_size(), std::memory_order_relaxed);
 
   logger.log_info("RLC AM configured. {}", cfg);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_ul_creation);
+#endif
 }
 
 // Interfaces for lower layers
@@ -207,6 +235,9 @@ void rlc_rx_am_entity::handle_data_pdu(byte_buffer_slice buf)
       metrics.metrics_add_sdus(1, sdu.value().length());
       auto latency = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
                                                                           sdu_info.time_of_arrival);
+#ifdef JBPF_ENABLED
+      CALL_JBPF_HOOK(hook_rlc_ul_sdu_delivered, header.sn, sdu.value().length(), latency.count());
+#endif
       metrics.metrics_add_sdu_latency(latency.count() / 1000);
       upper_dn.on_new_sdu(std::move(sdu.value()));
     }
@@ -315,6 +346,10 @@ void rlc_rx_am_entity::handle_data_pdu(byte_buffer_slice buf)
       logger.log_debug("Started reassembly timer, updated rx_next_status_trigger={}.", st.rx_next_status_trigger);
     }
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_ul_rx_pdu, JBPF_RLC_PDUTYPE_DATA, (uint32_t)buf.length());
+#endif
 }
 
 bool rlc_rx_am_entity::handle_full_data_sdu(const rlc_am_pdu_header& header, byte_buffer_slice payload)
@@ -341,6 +376,10 @@ bool rlc_rx_am_entity::handle_full_data_sdu(const rlc_am_pdu_header& header, byt
   if (new_sdu_added) {
     rx_sdu.time_of_arrival = std::chrono::steady_clock::now();
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_ul_sdu_recv_started, header.sn);
+#endif
 
   // Store the full SDU and flag it as complete.
   rx_sdu.sdu_data       = std::move(payload);
@@ -373,6 +412,10 @@ bool rlc_rx_am_entity::handle_segment_data_sdu(const rlc_am_pdu_header& header, 
   if (new_sdu_added) {
     rx_sdu.time_of_arrival = std::chrono::steady_clock::now();
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_ul_sdu_recv_started, header.sn);
+#endif
 
   // Create SDU segment, to be stored later
   rlc_rx_am_sdu_segment segment = {};

@@ -19,6 +19,14 @@
 #include "ocudu/fapi/p7/p7_requests_gateway.h"
 #include "ocudu/scheduler/result/sched_result.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(fapi_dl_tti_request);
+DEFINE_JBPF_HOOK(fapi_ul_tti_request);
+DEFINE_JBPF_HOOK(fapi_ul_dci_request);
+DEFINE_JBPF_HOOK(fapi_tx_data_request);
+#endif
+
 using namespace ocudu;
 using namespace fapi_adaptor;
 
@@ -160,6 +168,10 @@ void mac_to_fapi_fastpath_translator::on_new_downlink_scheduler_results(const ma
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
 
+#ifdef JBPF_ENABLED
+  hook_fapi_dl_tti_request(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   // Send the message.
   p7_gateway.send_dl_tti_request(msg);
 
@@ -224,6 +236,10 @@ void mac_to_fapi_fastpath_translator::on_new_downlink_data(const mac_dl_data_res
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
 
+#ifdef JBPF_ENABLED
+  hook_fapi_tx_data_request(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   // Send the message.
   p7_gateway.send_tx_data_request(msg);
 }
@@ -269,6 +285,10 @@ void mac_to_fapi_fastpath_translator::on_new_uplink_scheduler_results(const mac_
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
 
+#ifdef JBPF_ENABLED
+  hook_fapi_ul_tti_request(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
+
   // Send the message.
   p7_gateway.send_ul_tti_request(msg);
 }
@@ -292,6 +312,10 @@ void mac_to_fapi_fastpath_translator::handle_ul_dci_request(span<const pdcch_ul_
   if (OCUDU_UNLIKELY(fapi_logger.debug.enabled())) {
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
+
+#ifdef JBPF_ENABLED
+  hook_fapi_ul_dci_request(const_cast<void*>(static_cast<const void*>(&msg)), 0, 0, sizeof(msg));
+#endif
 
   // Send the message.
   p7_gateway.send_ul_dci_request(msg);

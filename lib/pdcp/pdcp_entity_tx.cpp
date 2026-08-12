@@ -15,6 +15,40 @@
 
 using namespace ocudu;
 
+#ifdef JBPF_ENABLED
+DEFINE_JBPF_HOOK(pdcp_dl_creation);
+DEFINE_JBPF_HOOK(pdcp_dl_deletion);
+DEFINE_JBPF_HOOK(pdcp_dl_new_sdu);
+DEFINE_JBPF_HOOK(pdcp_dl_tx_data_pdu);
+DEFINE_JBPF_HOOK(pdcp_dl_tx_control_pdu);
+DEFINE_JBPF_HOOK(pdcp_dl_handle_tx_notification);
+DEFINE_JBPF_HOOK(pdcp_dl_handle_delivery_notification);
+DEFINE_JBPF_HOOK(pdcp_dl_discard_pdu);
+DEFINE_JBPF_HOOK(pdcp_dl_reestablish);
+DEFINE_JBPF_CTRL_HOOK(pdcp_dl_sdu_segment);   // L4Span: in-place ECN marking of DL DRB packets
+
+// NOTE (OCUDU port): OCUDU tracks the number of SDUs and bytes inside the
+// pdcp_tx_window itself (get_nof_sdus()/get_sdu_bytes()), so the custom
+// tx_window_bytes counter used in the upstream jbpf fork is no longer needed.
+#define CALL_JBPF_HOOK(hook_fn, ...)  \
+  { \
+    struct jbpf_pdcp_ctx_info jbpf_ctx = {0};\
+    jbpf_ctx.ctx_id = 0;    \
+    jbpf_ctx.cu_ue_index = ue_index;\
+    jbpf_ctx.is_srb = rb_id.is_srb();\
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) \
+                                    : drb_id_to_uint(rb_id.get_drb_id());\
+    jbpf_ctx.rlc_mode = (uint8_t)rlc_mode; \
+    if (cfg.discard_timer.has_value()) { \
+      jbpf_ctx.window_info = {true, tx_window.get_nof_sdus(), tx_window.get_sdu_bytes()}; \
+    } else { \
+      jbpf_ctx.window_info = {false, 0, 0}; \
+    } \
+    hook_fn(&jbpf_ctx, ##__VA_ARGS__); \
+  }
+
+#endif
+
 pdcp_entity_tx::pdcp_entity_tx(uint32_t                        ue_index,
                                rb_id_t                         rb_id_,
                                pdcp_tx_config                  cfg_,
@@ -101,10 +135,41 @@ pdcp_entity_tx::pdcp_entity_tx(uint32_t                        ue_index,
 
   // Create ROHC compressor if needed.
   init_header_compression();
+
+#ifdef JBPF_ENABLED
+  // Store the CU UE index for jbpf context building (OCUDU does not keep it as a member).
+  this->ue_index = ue_index;
+  {
+    struct jbpf_pdcp_ctx_info jbpf_ctx = {0};
+
+    jbpf_ctx.ctx_id = 0;    /* Context id (could be implementation specific) */
+    jbpf_ctx.cu_ue_index = ue_index;
+    jbpf_ctx.is_srb = rb_id.is_srb();
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id())
+                                    : drb_id_to_uint(rb_id.get_drb_id());
+    jbpf_ctx.rlc_mode = (uint8_t)rlc_mode;
+    jbpf_ctx.window_info = {cfg.discard_timer.has_value(), 0, 0};
+    hook_pdcp_dl_creation(&jbpf_ctx);
+  }
+#endif
 }
 
 pdcp_entity_tx::~pdcp_entity_tx()
 {
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_pdcp_ctx_info jbpf_ctx = {0};
+
+    jbpf_ctx.ctx_id = 0;    /* Context id (could be implementation specific) */
+    jbpf_ctx.cu_ue_index = ue_index;
+    jbpf_ctx.is_srb = rb_id.is_srb();
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id())
+                                    : drb_id_to_uint(rb_id.get_drb_id());
+    jbpf_ctx.rlc_mode = (uint8_t)rlc_mode;
+    jbpf_ctx.window_info = {cfg.discard_timer.has_value(), 0, 0};
+    hook_pdcp_dl_deletion(&jbpf_ctx);
+  }
+#endif
   stop();
 }
 
@@ -330,6 +395,21 @@ void pdcp_entity_tx::handle_sdu(byte_buffer buf)
   tx_window.add_sdu(std::move(sdu_info), buf.length());
   logger.log_debug("Added to tx window. count={} discard_timer={}", st.tx_next, cfg.discard_timer);
 
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_dl_new_sdu, st.tx_next, buf.length());
+  // L4Span: hand the DL DRB IP packet (writable first segment) to a marking
+  // codelet, which may rewrite ECN bits + IP checksum in place before the packet
+  // is sent to lower layers. DRB user data only; skip SRB signaling.
+  // NOTE (OCUDU port): base class exposes is_srb() only, so we test !is_srb().
+  if (!is_srb() && !buf.empty()) {
+    for (span<uint8_t> seg : buf.segments()) {
+      hook_pdcp_dl_sdu_segment(seg.data(), (uint32_t)seg.size(),
+                               drb_id_to_uint(rb_id.get_drb_id()), ue_index, st.tx_next);
+      break;   // IP header is in the first segment
+    }
+  }
+#endif
+
   // Perform header compression if required.
   if (!apply_header_compression(buf)) {
     // Compression failed.
@@ -452,6 +532,11 @@ void pdcp_entity_tx::apply_reordering(pdcp_tx_buffer_info buf_info)
 void pdcp_entity_tx::reestablish(security::sec_128_as_config sec_cfg)
 {
   logger.log_debug("Reestablishing PDCP. st={}", st);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_dl_reestablish)
+#endif
+
   // - for UM DRBs and AM DRBs, reset the ROHC protocol for uplink and start with an IR state in U-mode (as
   //   defined in RFC 3095 [8] and RFC 4815 [9]) if drb-ContinueROHC is not configured in TS 38.331 [3];
   init_header_compression();
@@ -517,6 +602,17 @@ void pdcp_entity_tx::write_data_pdu_to_lower_layers(pdcp_tx_pdu_info&& pdu_info,
   auto sdu_latency_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::high_resolution_clock::now() -
                                                                              pdu_info.sdu_toa);
   metrics.add_pdu_latency_ns(sdu_latency_ns.count());
+
+#ifdef JBPF_ENABLED
+  // NOTE (OCUDU port): OCUDU always carries the SDU time-of-arrival in pdu_info,
+  // so the latency is always valid (latency_set=1). The upstream fork only set it
+  // when the discard timer was active and the SN was still in the TX window.
+  CALL_JBPF_HOOK(hook_pdcp_dl_tx_data_pdu, pdu_info.pdu.length(), pdu_info.count,
+                 static_cast<uint8_t>(is_retx),
+                 static_cast<uint8_t>(1),
+                 (uint64_t)sdu_latency_ns.count());
+#endif
+
   lower_dn.on_new_pdu(std::move(pdu_info.pdu), is_retx);
 }
 
@@ -524,6 +620,11 @@ void pdcp_entity_tx::write_control_pdu_to_lower_layers(byte_buffer buf)
 {
   logger.log_info(buf.begin(), buf.end(), "TX PDU. type=ctrl pdu_len={}", buf.length());
   metrics.add_pdus(1, buf.length());
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_dl_tx_control_pdu, buf.length());
+#endif
+
   lower_dn.on_new_pdu(std::move(buf), /* is_retx = */ false);
 }
 
@@ -1049,6 +1150,10 @@ void pdcp_entity_tx::handle_transmit_notification(uint32_t notif_sn)
   }
 
   handle_transmit_notification_impl(notif_sn, false);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_dl_handle_tx_notification, notif_sn);
+#endif
 }
 
 void pdcp_entity_tx::handle_transmit_notification_impl(uint32_t notif_sn, bool is_retx)
@@ -1104,6 +1209,10 @@ void pdcp_entity_tx::handle_delivery_notification(uint32_t notif_sn)
   }
 
   handle_delivery_notification_impl(notif_sn, false);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_dl_handle_delivery_notification, notif_sn);
+#endif
 }
 
 void pdcp_entity_tx::handle_delivery_notification_impl(uint32_t notif_sn, bool is_retx)
@@ -1391,6 +1500,10 @@ void pdcp_entity_tx::discard_pdu(uint32_t count)
 
   // Update TX_TRANS if it falls out of the tx_window
   st.tx_trans = std::max(st.tx_trans, st.tx_next_ack);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_dl_discard_pdu, count);
+#endif
 }
 
 // Discard Timer Callback (discardTimer)

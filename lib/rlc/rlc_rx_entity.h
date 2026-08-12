@@ -25,6 +25,11 @@ protected:
                 rlc_pcap&                         pcap_,
                 task_executor&                    ue_executor_,
                 timer_manager&                    timers) :
+#ifdef JBPF_ENABLED
+    gnb_du_id(gnb_du_id),
+    ue_index(ue_index),
+    rb_id(rb_id),
+#endif
     logger("RLC", {gnb_du_id, ue_index, rb_id, "UL"}),
     upper_dn(upper_dn_),
     metrics(metrics_coll_.get_metrics_period().count()),
@@ -42,6 +47,11 @@ protected:
     }
   }
 
+#ifdef JBPF_ENABLED
+  gnb_du_id_t                       gnb_du_id;
+  du_ue_index_t                     ue_index;
+  rb_id_t                           rb_id;
+#endif
   rlc_bearer_logger                 logger;
   rlc_rx_upper_layer_data_notifier& upper_dn;
   rlc_rx_metrics_container          metrics;

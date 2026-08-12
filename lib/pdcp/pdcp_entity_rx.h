@@ -22,6 +22,10 @@
 #include "ocudu/support/timers.h"
 #include "fmt/format.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 namespace ocudu {
 
 /// PDCP RX state variables,
@@ -174,6 +178,10 @@ public:
   uint32_t      nof_pdus_in_window() const { return rx_window.size(); }
 
 private:
+#ifdef JBPF_ENABLED
+  /// CU UE index cached for jbpf context building (assigned in the constructor body).
+  uint32_t ue_index = 0;
+#endif
   pdcp_bearer_logger   logger;
   const pdcp_rx_config cfg;
   bool                 stopped = false;

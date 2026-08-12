@@ -9,6 +9,10 @@
 #include "ocudu/ran/cause/ngap_cause.h"
 #include <variant>
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 using namespace ocudu;
 using namespace ocudu::ocucp;
 using namespace asn1::ngap;
@@ -35,8 +39,30 @@ void ngap_handover_resource_allocation_procedure::operator()(coro_context<async_
 
   logger.debug("ue={}: \"{}\" started...", request.ue_index, name());
 
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_ngap_ctx_info ctx_info = {0, (uint64_t)request.ue_index,
+      false, 0,
+      (amf_ue_id != amf_ue_id_t::invalid), amf_ue_id_to_uint(amf_ue_id)};
+    hook_ngap_procedure_started(&ctx_info, NGAP_PROCEDURE_RESOURCE_ALLOCATION, 0);
+  }
+#endif
+
   // Notify DU repository about handover request and await request ack.
   CORO_AWAIT_VALUE(response, cu_cp_notifier.on_ngap_handover_request(request));
+
+#ifdef JBPF_ENABLED
+  // NOTE (OCUDU port): success is now derived from the response variant
+  // (cu_cp_handover_request_ack vs cu_cp_handover_request_failure) instead of
+  // the removed response.success flag.
+  {
+    struct jbpf_ngap_ctx_info ctx_info = {0, (uint64_t)request.ue_index,
+      false, 0,
+      (amf_ue_id != amf_ue_id_t::invalid), amf_ue_id_to_uint(amf_ue_id)};
+    hook_ngap_procedure_completed(&ctx_info, NGAP_PROCEDURE_RESOURCE_ALLOCATION,
+                                  std::holds_alternative<cu_cp_handover_request_ack>(response), 0);
+  }
+#endif
 
   if (std::holds_alternative<cu_cp_handover_request_ack>(response)) {
     const auto& ho_ack = std::get<cu_cp_handover_request_ack>(response);

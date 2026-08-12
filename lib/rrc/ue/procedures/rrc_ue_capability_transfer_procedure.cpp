@@ -6,6 +6,10 @@
 #include "ue/rrc_ue_helpers.h"
 #include "ocudu/asn1/rrc_nr/dl_dcch_msg.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 using namespace ocudu;
 using namespace ocudu::ocucp;
 using namespace asn1::rrc_nr;
@@ -24,8 +28,23 @@ void rrc_ue_capability_transfer_procedure::operator()(coro_context<async_task<bo
 {
   CORO_BEGIN(ctx);
 
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_rrc_ctx_info ctx_info = {0, (uint64_t)context.ue_index};
+    hook_rrc_ue_procedure_started(&ctx_info, RRC_UE_CAPABILITY, 0);
+  }
+#endif
+
   if (context.capabilities_list.has_value()) {
     logger.log_debug("\"{}\" skipped. Capabilities already present", name());
+
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_rrc_ctx_info ctx_info = {0, (uint64_t)context.ue_index};
+      hook_rrc_ue_procedure_completed(&ctx_info, RRC_UE_CAPABILITY, false, 0);
+    }
+#endif
+
     CORO_EARLY_RETURN(true);
   }
 
@@ -73,6 +92,14 @@ void rrc_ue_capability_transfer_procedure::operator()(coro_context<async_task<bo
   }
 
   logger.log_info("\"{}\" finished successfully", name());
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_rrc_ctx_info ctx_info = {0, (uint64_t)context.ue_index};
+    hook_rrc_ue_procedure_completed(&ctx_info, RRC_UE_CAPABILITY, procedure_result, 0);
+  }
+#endif
+
   CORO_RETURN(procedure_result);
 }
 

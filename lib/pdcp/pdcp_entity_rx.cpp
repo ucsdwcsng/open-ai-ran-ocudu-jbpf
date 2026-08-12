@@ -12,6 +12,33 @@
 
 using namespace ocudu;
 
+#ifdef JBPF_ENABLED
+DEFINE_JBPF_HOOK(pdcp_ul_creation);
+DEFINE_JBPF_HOOK(pdcp_ul_deletion);
+DEFINE_JBPF_HOOK(pdcp_ul_rx_data_pdu);
+DEFINE_JBPF_HOOK(pdcp_ul_rx_control_pdu);
+DEFINE_JBPF_HOOK(pdcp_ul_deliver_sdu);
+DEFINE_JBPF_HOOK(pdcp_ul_reestablish);
+
+// NOTE (OCUDU port): OCUDU's sdu_window exposes size() (nof SDUs) but no byte
+// counter. The upstream jbpf fork tracked a custom rx_window_bytes counter for
+// window_info.num_bytes; here num_bytes is reported as 0. If a codelet needs the
+// byte count, add a guarded counter updated alongside add_sn()/remove_sn().
+#define CALL_JBPF_HOOK(hook_fn, ...)  \
+  { \
+      struct jbpf_pdcp_ctx_info jbpf_ctx = {0};\
+      jbpf_ctx.ctx_id = 0; \
+      jbpf_ctx.cu_ue_index = ue_index;\
+      jbpf_ctx.is_srb = rb_id.is_srb();\
+      jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) \
+                                      : drb_id_to_uint(rb_id.get_drb_id());\
+      jbpf_ctx.rlc_mode = (uint8_t)rlc_mode; \
+      jbpf_ctx.window_info = {true, (uint32_t)rx_window.size(), 0}; \
+      hook_fn(&jbpf_ctx, ##__VA_ARGS__); \
+  }
+
+#endif
+
 pdcp_entity_rx::pdcp_entity_rx(uint32_t                        ue_index,
                                rb_id_t                         rb_id_,
                                pdcp_rx_config                  cfg_,
@@ -97,10 +124,19 @@ pdcp_entity_rx::pdcp_entity_rx(uint32_t                        ue_index,
 
   // Create ROHC decompressor if needed.
   init_header_decompression();
+
+#ifdef JBPF_ENABLED
+  // Store the CU UE index for jbpf context building (OCUDU does not keep it as a member).
+  this->ue_index = ue_index;
+  CALL_JBPF_HOOK(hook_pdcp_ul_creation);
+#endif
 }
 
 pdcp_entity_rx::~pdcp_entity_rx()
 {
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_ul_deletion);
+#endif
   stop();
 }
 
@@ -255,6 +291,10 @@ void pdcp_entity_rx::reestablish(security::sec_128_as_config sec_cfg)
 {
   // - process the PDCP Data PDUs that are received from lower layers due to the re-establishment of the lower layers,
   //   as specified in the clause 5.2.2.1;
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_ul_reestablish);
+#endif
 
   // - for SRBs, discard all stored PDCP SDUs and PDCP PDUs;
   if (is_srb()) {
@@ -501,6 +541,12 @@ void pdcp_entity_rx::apply_reordering(pdcp_rx_pdu_info pdu_info)
     st.rx_next = rcvd_count + 1;
   }
 
+#ifdef JBPF_ENABLED
+  // NOTE (OCUDU port): the header has already been trimmed in apply_security(),
+  // so sdu_info.buf holds the SDU payload only.
+  CALL_JBPF_HOOK(hook_pdcp_ul_rx_data_pdu, sdu_info.buf.length(), hdr_len_bytes, rcvd_count);
+#endif
+
   // TODO if out-of-order configured, submit to upper layer
   // /!\ Caution: reorder_queue is used to build status report:
   //     For out-of-order:
@@ -548,6 +594,10 @@ void pdcp_entity_rx::handle_control_pdu(byte_buffer_chain pdu)
   pdcp_dc_field dc = pdcp_pdu_get_dc(hdr_byte);
   ocudu_assert(dc == pdcp_dc_field::control, "Invalid D/C field in control PDU. dc={}", dc);
 
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_pdcp_ul_rx_control_pdu, pdu.length());
+#endif
+
   // Switch control PDU type (CPT)
   pdcp_control_pdu_header control_hdr = {};
   control_hdr.cpt                     = pdcp_control_pdu_get_cpt(hdr_byte);
@@ -576,7 +626,17 @@ void pdcp_entity_rx::deliver_sdu(pdcp_rx_sdu_info& sdu_info)
     auto sdu_latency_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::high_resolution_clock::now() - sdu_info.time_of_arrival);
     metrics.add_sdu_latency_ns(sdu_latency_ns.count());
+#ifdef JBPF_ENABLED
+    // NOTE (OCUDU port): OCUDU centralises all SDU delivery here, so a single
+    // hook site covers in-order, out-of-order and reordering-timeout delivery
+    // (upstream fork placed this in deliver_all_consecutive_counts /
+    // deliver_all_sdus / handle_t_reordering_expire).
+    const uint32_t jbpf_sdu_length = (uint32_t)sdu_info.buf.length();
+#endif
     upper_dn.on_new_sdu(std::move(sdu_info.buf), sdu_info.integrity_verified);
+#ifdef JBPF_ENABLED
+    CALL_JBPF_HOOK(hook_pdcp_ul_deliver_sdu, jbpf_sdu_length);
+#endif
   }
 }
 

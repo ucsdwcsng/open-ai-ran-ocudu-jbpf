@@ -6,6 +6,10 @@
 
 #include "rlc_rx_entity.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 namespace ocudu {
 
 class rlc_rx_tm_entity : public rlc_rx_entity
@@ -20,6 +24,21 @@ public:
                    rlc_pcap&                         pcap_,
                    task_executor&                    ue_executor,
                    timer_manager&                    timers);
+
+#ifdef JBPF_ENABLED
+  ~rlc_rx_tm_entity() override {
+    struct jbpf_rlc_ctx_info jbpf_ctx = {0};
+    jbpf_ctx.ctx_id = 0;
+    jbpf_ctx.gnb_du_id = (uint64_t)gnb_du_id;
+    jbpf_ctx.du_ue_index = ue_index;
+    jbpf_ctx.is_srb = rb_id.is_srb();
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id())
+                                    : drb_id_to_uint(rb_id.get_drb_id());
+    jbpf_ctx.direction = JBPF_UL;
+    jbpf_ctx.rlc_mode = JBPF_RLC_MODE_TM;
+    hook_rlc_ul_deletion(&jbpf_ctx);
+  }
+#endif
 
   void stop() final
   {

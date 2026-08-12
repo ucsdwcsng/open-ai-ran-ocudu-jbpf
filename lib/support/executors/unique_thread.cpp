@@ -10,6 +10,10 @@
 #include <pthread.h>
 #include <sys/types.h>
 
+#ifdef JBPF_ENABLED
+#include "jbpf.h"
+#endif
+
 using namespace ocudu;
 
 /// Sets thread OS scheduling real-time priority.
@@ -289,6 +293,10 @@ std::thread unique_thread::make_thread(const std::string&               name,
 
     // Trigger observers.
     thread_observers.on_thread_creation();
+
+#ifdef JBPF_ENABLED
+    jbpf_register_thread();
+#endif
 
     // Run task.
     callable();

@@ -4,6 +4,27 @@
 
 #include "rlc_tx_tm_entity.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+
+#define CALL_JBPF_HOOK(hook_fn, ...) {                           \
+  struct jbpf_rlc_ctx_info jbpf_ctx = {0};  \
+  jbpf_ctx.ctx_id = 0; \
+  jbpf_ctx.gnb_du_id = (uint64_t)gnb_du_id;\
+  jbpf_ctx.du_ue_index = ue_index;\
+  jbpf_ctx.is_srb = rb_id.is_srb();\
+  jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) \
+                                   : drb_id_to_uint(rb_id.get_drb_id());\
+  jbpf_ctx.direction = JBPF_DL; \
+  jbpf_ctx.rlc_mode = JBPF_RLC_MODE_TM; \
+  jbpf_ctx.u.tm_tx.sdu_queue_info = {                             \
+      true, \
+      sdu_queue.get_state().n_sdus,                             \
+      sdu_queue.get_state().n_bytes};                           \
+  hook_fn(&jbpf_ctx, ##__VA_ARGS__); \
+}
+#endif
+
 using namespace ocudu;
 
 rlc_tx_tm_entity::rlc_tx_tm_entity(gnb_du_id_t                          du_id,
@@ -35,6 +56,10 @@ rlc_tx_tm_entity::rlc_tx_tm_entity(gnb_du_id_t                          du_id,
 {
   metrics_low.metrics_set_mode(rlc_mode::tm);
   logger.log_info("RLC TM created. {}", cfg);
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_dl_creation);
+#endif
 }
 
 // TS 38.322 v16.2.0 Sec. 5.2.1.1
@@ -59,11 +84,20 @@ void rlc_tx_tm_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
     logger.log_info("Dropped SDU. sdu_len={} {}", sdu_len, sdu_queue.get_state());
     metrics_high.metrics_add_lost_sdus(1);
   }
+
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_dl_new_sdu, sdu_.buf.length(),
+      sdu_.pdcp_sn.has_value() ? sdu_.pdcp_sn.value() : 0, false);
+#endif
 }
 
 // TS 38.322 v16.2.0 Sec. 5.4
 void rlc_tx_tm_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
 {
+#ifdef JBPF_ENABLED
+  CALL_JBPF_HOOK(hook_rlc_dl_discard_sdu, pdcp_sn_start, false);
+#endif
+
   logger.log_warning(
       "Ignoring invalid attempt to discard SDU in TM. pdcp_sn={} block_size={}", pdcp_sn_start, block_size);
   metrics_high.metrics_add_discard_failure(1);
@@ -97,6 +131,12 @@ size_t rlc_tx_tm_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
 
   // Notify the upper layer about the beginning of the transfer of the current SDU
   if (sdu.pdcp_sn.has_value()) {
+#ifdef JBPF_ENABLED
+    auto latency =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sdu.time_of_arrival);
+    CALL_JBPF_HOOK(hook_rlc_dl_sdu_send_started, sdu.pdcp_sn.value(), false,
+                   (uint64_t)latency.count());
+#endif
     // The desired_buf_size is irrelevant for TM. Nevertheless we put the size of the SDU queue here.
     upper_dn.on_transmitted_sdu(sdu.pdcp_sn.value(), cfg.queue_size_bytes);
   }
@@ -127,6 +167,14 @@ size_t rlc_tx_tm_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
     auto                    pull_delta = std::chrono::duration_cast<std::chrono::nanoseconds>(pull_end - pull_begin);
     metrics_low.metrics_add_pdu_latency_ns(pull_delta.count());
   }
+
+#ifdef JBPF_ENABLED
+  auto latency =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sdu.time_of_arrival);
+  CALL_JBPF_HOOK(hook_rlc_dl_sdu_send_completed, sdu.pdcp_sn.has_value() ? sdu.pdcp_sn.value() : 0, false,
+    (uint64_t)latency.count());
+  CALL_JBPF_HOOK(hook_rlc_dl_tx_pdu, JBPF_RLC_PDUTYPE_DATA, (uint32_t)pdu_len);
+#endif
 
   return pdu_len;
 }

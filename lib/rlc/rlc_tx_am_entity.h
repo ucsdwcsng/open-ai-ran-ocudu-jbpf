@@ -16,6 +16,10 @@
 #include "ocudu/support/timers.h"
 #include "fmt/format.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 namespace ocudu {
 
 /// Container to hold a SDU for transmission, the progress in case of segmentation, and associated meta data
@@ -109,6 +113,10 @@ private:
 
   /// TX window
   segmented_sdu_window<rlc_tx_am_sdu_info, rlc_drb_tx_window_seg_size, rlc_bearer_logger> tx_window;
+#ifdef JBPF_ENABLED
+  /// Window size in bytes
+  uint32_t tx_window_bytes = 0;
+#endif
 
   /// Recycler for discarded PDUs (from tx_window) that shall be deleted by a different executor off the critical path
   rlc_pdu_recycler pdu_recycler;
@@ -165,6 +173,29 @@ public:
                    task_executor&                       ue_executor_,
                    timer_manager&                       timers,
                    rlc_drb_am_tx_window_seg_pool&       window_seg_pool);
+
+#ifdef JBPF_ENABLED
+  ~rlc_tx_am_entity() override {
+    struct jbpf_rlc_ctx_info jbpf_ctx = {0};
+    jbpf_ctx.ctx_id = 0;
+    jbpf_ctx.gnb_du_id = (uint64_t)gnb_du_id;
+    jbpf_ctx.du_ue_index = ue_index;
+    jbpf_ctx.is_srb = rb_id.is_srb();
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id())
+                                    : drb_id_to_uint(rb_id.get_drb_id());
+    jbpf_ctx.direction = JBPF_DL;
+    jbpf_ctx.rlc_mode = JBPF_RLC_MODE_AM;
+    jbpf_ctx.u.am_tx.sdu_queue_info = {
+        true,
+        0,
+        0};
+      jbpf_ctx.u.am_tx.window_info = {
+        true,
+        0,
+        0};
+    hook_rlc_dl_deletion(&jbpf_ctx);
+  }
+#endif
 
   void stop() final
   {
