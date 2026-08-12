@@ -18,6 +18,16 @@
 using namespace ocudu;
 using namespace sched_helper;
 
+#ifdef JBPF_ENABLED
+#include <atomic>
+#include <cstring>
+#include "jbpf_srsran_hooks.h"
+// Per-UE DL MCS override control hook (link-adaptation actuation point).
+DEFINE_JBPF_CTRL_HOOK(mac_sched_dl_mcs_ctrl);
+// Per-slot TTI counter, defined in cell_scheduler.cpp.
+extern std::atomic<uint32_t> janus_ran_tti;
+#endif
+
 namespace {
 
 /// Estimation of the number of PRBs and MCS to use for a given number of pending bytes and channel state.
@@ -36,7 +46,28 @@ static std::optional<mcs_prbs_selection> compute_newtx_required_mcs_and_prbs(con
                                                                              interval<unsigned>         nof_rb_lims)
 {
   // Note: At this point, CQI must be higher than 0, so MCS is valid.
-  const sch_mcs_index       mcs = ue_cc.link_adaptation_controller().calculate_dl_mcs(pdsch_cfg.mcs_table).value();
+  sch_mcs_index mcs = ue_cc.link_adaptation_controller().calculate_dl_mcs(pdsch_cfg.mcs_table).value();
+#ifdef JBPF_ENABLED
+  // EdgeRIC-on-Janus DL MCS control: emit per-UE telemetry (rnti, tti, cqi, chosen
+  // MCS) and let a control codelet override the link-adaptation MCS for this UE's
+  // PDSCH grant. Applied only when the codelet sets new_mcs_valid; otherwise the
+  // link-adaptation MCS is used -> stock behaviour.
+  {
+    struct jbpf_mac_sched_dl_mcs_ctrl_info ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.rnti          = (uint16_t)ue_cc.rnti();
+    ci.du_ue_index   = (uint16_t)ue_cc.ue_index;
+    ci.tti           = janus_ran_tti.load(std::memory_order_relaxed);
+    ci.cqi           = (uint32_t)ue_cc.channel_state_manager().get_wideband_cqi().value();
+    ci.mcs_table     = (uint32_t)pdsch_cfg.mcs_table;
+    ci.cur_mcs       = (uint32_t)mcs.value();
+    ci.new_mcs_valid = 0;
+    hook_mac_sched_dl_mcs_ctrl(&ci);
+    if (ci.new_mcs_valid != 0) {
+      mcs = sch_mcs_index{(uint8_t)(ci.new_mcs > 31u ? 31u : ci.new_mcs)};
+    }
+  }
+#endif
   const sch_mcs_description mcs_config = pdsch_mcs_get_config(pdsch_cfg.mcs_table, mcs);
 
   sch_prbs_tbs prbs_tbs = get_nof_prbs(prbs_calculator_sch_config{pending_bytes.value(),

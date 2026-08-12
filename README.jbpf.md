@@ -18,9 +18,9 @@ runtime behaviour are unchanged.
 2. **RAN hooks** — telemetry (RLC / PDCP / MAC-scheduler / NGAP / RRC / E1AP / OFH / DU / CU-CP /
    support) **plus the writable control hooks** `rlc_dl_ctrl` (dynamic RLC buffer management) and
    `pdcp_dl_sdu_segment` (L4S ECN marking), ported onto OCUDU's refactored tree.
-3. **EdgeRIC DL-scheduling control hook** — `mac_sched_dl_ctrl` + a per-slot `janus_ran_tti`
-   counter, placed in the refactored `intra_slice_scheduler` (Stage 2), plus the gNB-side jbpf
-   runtime init in `apps/gnb`.
+3. **EdgeRIC DL scheduling control hooks** — `mac_sched_dl_ctrl` (PRB-share, in `intra_slice_scheduler`
+   Stage 2) and `mac_sched_dl_mcs_ctrl` (per-UE DL MCS override, in `grant_params_selector`) + a
+   per-slot `janus_ran_tti` counter, plus the gNB-side jbpf runtime init in `apps/gnb`.
 
 ## Build
 
@@ -45,6 +45,12 @@ UE in `intra_slice_scheduler::schedule_dl_newtx_candidates` Stage 2. The gNB fil
 `jbpf_mac_sched_dl_ctrl_info` (rnti, tti, wideband CQI, pending DL bytes, current fair
 `max_grant_size`); a codelet may return `new_rbs_valid` + `new_max_rbs`, which overrides
 `max_grant_size` before `recommended_vrbs()`. That is EdgeRIC's weight→PRB-share actuation.
+
+**`mac_sched_dl_mcs_ctrl`** (per-UE DL MCS override) fires at the PDSCH MCS-selection point in
+`grant_params_selector::compute_newtx_required_mcs_and_prbs`, right after link adaptation picks the
+MCS. The gNB fills `jbpf_mac_sched_dl_mcs_ctrl_info` (rnti, tti, cqi, mcs_table, `cur_mcs`); a codelet
+may return `new_mcs_valid` + `new_mcs` to override the MCS used for this UE's grant (the PRB/TBS
+calc then uses the overridden MCS).
 
 **`rlc_dl_ctrl`** (dynamic RLC buffer management) fires in `rlc_tx_am_entity::handle_sdu`. The gNB
 fills `jbpf_rlc_ctrl_info` (du_ue_index, rb_id, `cur_byte_limit`, backlog); a codelet returns

@@ -117,6 +117,19 @@ struct jbpf_mac_sched_dl_ctrl_info {
     uint32_t new_max_rbs;      /* codelet -> srsRAN: per-UE RB-share cap (weight->PRBs) */
 };
 
+/* CONTROL context for the mac_sched_dl_mcs_ctrl hook: per-UE DL MCS override at
+ * the PDSCH MCS-selection (link-adaptation) point. All integers (no FP). */
+struct jbpf_mac_sched_dl_mcs_ctrl_info {
+    uint16_t rnti;             /* srsRAN -> codelet */
+    uint16_t du_ue_index;      /* srsRAN -> codelet */
+    uint32_t tti;              /* srsRAN -> codelet: RANtime slot counter */
+    uint32_t cqi;              /* srsRAN -> codelet: wideband CQI */
+    uint32_t mcs_table;        /* srsRAN -> codelet: PDSCH MCS table (0 qam64, 1 qam256, 2 qam64LowSe) */
+    uint32_t cur_mcs;          /* srsRAN -> codelet: link-adaptation chosen DL MCS (reference) */
+    uint32_t new_mcs_valid;    /* codelet -> srsRAN: nonzero = apply new_mcs */
+    uint32_t new_mcs;          /* codelet -> srsRAN: per-UE DL MCS override (0..31) */
+};
+
 
 /* E1 context info */
 struct jbpf_cucp_e1_ctx_info {

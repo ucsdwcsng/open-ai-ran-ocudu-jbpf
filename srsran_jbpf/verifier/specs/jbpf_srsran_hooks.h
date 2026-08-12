@@ -1051,6 +1051,23 @@ DECLARE_JBPF_HOOK(mac_sched_dl_ctrl,
     )
 )
 
+/* CONTROL hook: per-UE DL MCS override. Fires per newTx UE at the PDSCH
+ * MCS-selection (link-adaptation) point in grant_params_selector. ctx.data points
+ * at an srsRAN-owned jbpf_mac_sched_dl_mcs_ctrl_info carrying per-UE telemetry
+ * (rnti, tti, cqi, mcs_table, cur_mcs); a control codelet may set new_mcs_valid +
+ * new_mcs to override the link-adaptation MCS used for this UE's PDSCH grant.
+ * Paired with DEFINE_JBPF_CTRL_HOOK(mac_sched_dl_mcs_ctrl) in grant_params_selector.cpp. */
+DECLARE_JBPF_HOOK(mac_sched_dl_mcs_ctrl,
+    struct jbpf_ran_generic_ctx ctx,
+    ctx,
+    HOOK_PROTO(
+        struct jbpf_mac_sched_dl_mcs_ctrl_info *info),
+    HOOK_ASSIGN(
+        ctx.data = (uint64_t)info;
+        ctx.data_end = (uint64_t) ((uint8_t*)info + sizeof(struct jbpf_mac_sched_dl_mcs_ctrl_info));
+    )
+)
+
 /* L4Span: DL SDU marking hook. ctx.data points at the WRITABLE first segment of
  * the DL IP packet (the IP header + start of payload). A control codelet may
  * rewrite the ECN bits (IP TOS byte) + IP checksum in place; the modified packet
