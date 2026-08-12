@@ -1,6 +1,6 @@
 {"spec":{"ephemeralContainers":[{
   "name":"ocudujbpf",
-  "image":"ocudu-gnb-jbpfh:local",
+  "image":"ocudu-gnb-jbpf:local",
   "imagePullPolicy":"IfNotPresent",
   "command":["sleep","infinity"],
   "targetContainerName":"gnb",
