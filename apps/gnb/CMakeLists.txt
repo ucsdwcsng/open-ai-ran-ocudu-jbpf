@@ -37,6 +37,11 @@ endif (DPDK_FOUND)
 
 target_include_directories(gnb_base PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
 
+if (ENABLE_JBPF)
+    add_definitions(-DJBPF_ENABLED)
+    target_link_libraries(gnb_base PRIVATE jbpf)
+endif (ENABLE_JBPF)
+
 # Default gNB target with dynamic split.
 add_executable(gnb gnb.cpp)
 add_backward(gnb)
@@ -44,6 +49,9 @@ target_include_directories(gnb PRIVATE ${CMAKE_SOURCE_DIR})
 install(TARGETS gnb RUNTIME)
 target_link_libraries(gnb PRIVATE gnb_base ocudu_flexible_o_du_split_dynamic)
 notify_binary_target(gnb)
+if (ENABLE_JBPF)
+    target_link_libraries(gnb PRIVATE jbpf)
+endif (ENABLE_JBPF)
 
 # Add the targets for the rest of the splits.
 set(EXTENSIONS gnb_split_6 gnb_split_7_2 gnb_split_8)

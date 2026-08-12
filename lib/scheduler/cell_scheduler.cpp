@@ -4,6 +4,13 @@
 
 #include "cell_scheduler.h"
 
+#ifdef JBPF_ENABLED
+#include <atomic>
+// EdgeRIC-on-Janus per-slot TTI counter (RANtime), read by the DL control hook in
+// intra_slice_scheduler.cpp. Incremented once per cell_scheduler::run_slot.
+std::atomic<uint32_t> janus_ran_tti{0};
+#endif
+
 using namespace ocudu;
 
 cell_scheduler::cell_scheduler(const scheduler_expert_config&                  sched_cfg,
@@ -68,6 +75,11 @@ void cell_scheduler::handle_crc_indication(const ul_crc_indication& crc_ind)
 
 void cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
 {
+#ifdef JBPF_ENABLED
+  // EdgeRIC-on-Janus RANtime: advance the per-slot TTI counter.
+  janus_ran_tti.fetch_add(1, std::memory_order_relaxed);
+#endif
+
   // Mark the start of the slot.
   slot_point sl_tx         = sl_tx_ext.without_hyper_sfn();
   auto       slot_start_tp = std::chrono::high_resolution_clock::now();
