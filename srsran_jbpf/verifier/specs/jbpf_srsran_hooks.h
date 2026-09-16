@@ -1019,9 +1019,10 @@ DECLARE_JBPF_HOOK(rlc_ul_sdu_delivered,
 )
 
 /* CONTROL hook: dynamic RLC DL buffer management.
- * Fires once per DL SDU handed to the RLC TX entity, before the queue-full
- * (drop) decision. ctx.data points at an srsRAN-owned jbpf_rlc_ctrl_info; the
- * codelet may WRITE info->new_byte_limit, which srsRAN applies to the SDU queue.
+ * Fires once per DL SDU handed to an RLC AM DRB TX entity (not SRBs), before the
+ * enqueue/tail-drop decision. ctx.data points at an srsRAN-owned jbpf_rlc_ctrl_info;
+ * the codelet may WRITE info->new_byte_limit / new_sdu_limit, which srsRAN clamps
+ * and applies to the SDU queue.
  * Paired with DEFINE_JBPF_CTRL_HOOK(rlc_dl_ctrl) in rlc_tx_am_entity.cpp. */
 DECLARE_JBPF_HOOK(rlc_dl_ctrl,
     struct jbpf_ran_generic_ctx ctx,

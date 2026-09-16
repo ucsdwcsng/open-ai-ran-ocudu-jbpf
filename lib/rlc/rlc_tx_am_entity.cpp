@@ -118,6 +118,46 @@ rlc_tx_am_entity::rlc_tx_am_entity(gnb_du_id_t                          gnb_du_i
 #endif
 }
 
+#ifdef JBPF_ENABLED
+// Dynamic buffer management: runs the rlc_dl_ctrl control hook so that a control codelet (fed by an xApp via the jbpf
+// control-input channel) can set this DRB's byte and/or SDU-count limit before the enqueue/tail-drop decision.
+// The codelet writes new_byte_limit / new_sdu_limit through ctx.data; 0 means leave unchanged. Requested values are
+// clamped by the SDU queue (see rlc_sdu_queue_lockfree::clamp_byte_limit / clamp_sdu_limit).
+// TODO(scout): RLC UM DRBs (rlc_tx_um_entity) have no rlc_dl_ctrl hook yet, so their limits cannot be changed.
+void rlc_tx_am_entity::handle_jbpf_rlc_ctrl()
+{
+  struct jbpf_rlc_ctrl_info ci = {0};
+  ci.du_ue_index    = ue_index;
+  ci.is_srb         = 0;
+  ci.rb_id          = drb_id_to_uint(rb_id.get_drb_id());
+  ci.cur_byte_limit = sdu_queue.get_byte_limit();
+  ci.cur_sdu_limit  = sdu_queue.get_sdu_limit();
+  ci.cfg_byte_limit = sdu_queue.get_cfg_byte_limit();
+  ci.cfg_sdu_limit  = sdu_queue.get_capacity();
+  hook_rlc_dl_ctrl(&ci);
+
+  // Compare with the queue rather than ci.cur_*, since the codelet may write anywhere in ci.
+  if (ci.new_byte_limit != 0) {
+    uint32_t old_limit = sdu_queue.get_byte_limit();
+    uint32_t new_limit = sdu_queue.clamp_byte_limit(ci.new_byte_limit);
+    if (new_limit != old_limit) {
+      sdu_queue.set_byte_limit(new_limit);
+      logger.log_info(
+          "rlc_dl_ctrl changed byte_limit. old={} new={} requested={}", old_limit, new_limit, ci.new_byte_limit);
+    }
+  }
+  if (ci.new_sdu_limit != 0) {
+    uint32_t old_limit = sdu_queue.get_sdu_limit();
+    uint32_t new_limit = sdu_queue.clamp_sdu_limit(ci.new_sdu_limit);
+    if (new_limit != old_limit) {
+      sdu_queue.set_sdu_limit(new_limit);
+      logger.log_info(
+          "rlc_dl_ctrl changed sdu_limit. old={} new={} requested={}", old_limit, new_limit, ci.new_sdu_limit);
+    }
+  }
+}
+#endif
+
 // TS 38.322 v16.2.0 Sec. 5.2.3.1
 void rlc_tx_am_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
 {
@@ -135,21 +175,9 @@ void rlc_tx_am_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
   }
 
 #ifdef JBPF_ENABLED
-  // Dynamic buffer management: let a control codelet (fed by an xApp via the
-  // jbpf control-input channel) set this bearer's RLC byte limit before the
-  // queue-full decision below. The codelet writes info.new_byte_limit through
-  // ctx.data; 0 means leave unchanged.
-  {
-    struct jbpf_rlc_ctrl_info ci = {0};
-    ci.du_ue_index    = ue_index;
-    ci.is_srb         = rb_id.is_srb();
-    ci.rb_id          = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) : drb_id_to_uint(rb_id.get_drb_id());
-    ci.cur_byte_limit = sdu_queue.get_byte_limit();
-    ci.new_byte_limit = 0;
-    hook_rlc_dl_ctrl(&ci);
-    if (ci.new_byte_limit != 0 && ci.new_byte_limit != ci.cur_byte_limit) {
-      sdu_queue.set_byte_limit(ci.new_byte_limit);
-    }
+  // Dynamic buffer management, DRBs only: SRBs always keep their configured limits.
+  if (not rb_id.is_srb()) {
+    handle_jbpf_rlc_ctrl();
   }
 #endif
 

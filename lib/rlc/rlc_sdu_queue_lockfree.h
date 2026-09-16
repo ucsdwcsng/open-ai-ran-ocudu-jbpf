@@ -8,6 +8,7 @@
 #include "ocudu/adt/spsc_queue.h"
 #include "ocudu/rlc/rlc_tx.h"
 #include "fmt/std.h"
+#include <algorithm>
 
 namespace ocudu {
 
@@ -31,7 +32,13 @@ class rlc_sdu_queue_lockfree
 {
 public:
   explicit rlc_sdu_queue_lockfree(uint32_t capacity_, uint32_t byte_limit_, rlc_bearer_logger& logger_) :
-    logger(logger_), capacity(capacity_), byte_limit(byte_limit_)
+    logger(logger_),
+    capacity(capacity_),
+#ifdef JBPF_ENABLED
+    cfg_byte_limit(byte_limit_),
+#endif
+    byte_limit(byte_limit_),
+    sdu_limit(capacity_)
   {
     sdu_states = std::make_unique<std::atomic<uint32_t>[]>(capacity);
     sdu_sizes  = std::make_unique<std::atomic<size_t>[]>(capacity);
@@ -46,10 +53,30 @@ public:
   }
 
 #ifdef JBPF_ENABLED
-  /// Runtime buffer-limit control (dynamic buffer management via the
-  /// rlc_dl_ctrl jbpf control hook). Safe to call from the hook thread.
-  void     set_byte_limit(uint32_t v) { byte_limit.store(v, std::memory_order_relaxed); }
+  /// Smallest byte limit accepted at run time: one maximum-size PDCP PDU (pdcp_max_sdu_size = 9000, plus 3-byte PDCP
+  /// header and 4-byte MAC-I). An empty queue can then always accept any SDU, so a limit can never shut a bearer off.
+  static constexpr uint32_t min_runtime_byte_limit = 9000 + 3 + 4;
+
+  /// Runtime buffer-limit control (dynamic buffer management via the rlc_dl_ctrl jbpf control hook).
+  /// Limits can only be tightened relative to the configuration, never widened:
+  /// - byte limit is clamped to [min_runtime_byte_limit, configured queue-bytes];
+  /// - SDU limit is clamped to [1, capacity], where capacity is the configured queue-size (the number of allocated
+  ///   SDU slots).
+  /// Call from the upper-layer thread (the same thread that calls \c write).
+  uint32_t clamp_byte_limit(uint32_t v) const
+  {
+    return std::clamp(v, std::min(min_runtime_byte_limit, cfg_byte_limit), cfg_byte_limit);
+  }
+  uint32_t clamp_sdu_limit(uint32_t v) const { return std::clamp(v, uint32_t{1}, capacity); }
+  void     set_byte_limit(uint32_t v) { byte_limit.store(clamp_byte_limit(v), std::memory_order_relaxed); }
   uint32_t get_byte_limit() const { return byte_limit.load(std::memory_order_relaxed); }
+  void     set_sdu_limit(uint32_t v) { sdu_limit.store(clamp_sdu_limit(v), std::memory_order_relaxed); }
+  uint32_t get_sdu_limit() const { return sdu_limit.load(std::memory_order_relaxed); }
+
+  /// Configured limits, i.e. what this bearer started with. A control codelet writes these back to restore the
+  /// configured buffer size (the RESET operation), and can report them so an xApp never needs to know them.
+  uint32_t get_cfg_byte_limit() const { return cfg_byte_limit; }
+  uint32_t get_capacity() const { return capacity; }
 #endif
 
   /// \brief Writes an RLC SDU (with optional PDCP SN) to the queue, if possible.
@@ -70,6 +97,13 @@ public:
     if (sdu.buf.length() + st.n_bytes > byte_limit) {
       return false;
     }
+#ifdef JBPF_ENABLED
+    // SDU-count limit: runtime-mutable via set_sdu_limit() (rlc_dl_ctrl hook).
+    // Either limit (bytes or SDU count) can bind, whichever is reached first.
+    if (st.n_sdus >= sdu_limit.load(std::memory_order_relaxed)) {
+      return false;
+    }
+#endif
 
     // if the SDU has a PDCP SN, first check the slot is available
     std::optional<uint32_t> pdcp_sn  = sdu.pdcp_sn;
@@ -347,11 +381,15 @@ private:
 
   const uint32_t capacity;
 #ifdef JBPF_ENABLED
+  /// Configured byte limit (queue-bytes); upper bound for runtime changes.
+  const uint32_t cfg_byte_limit;
   // Runtime-mutable via set_byte_limit() so an xApp can do dynamic buffer
   // management through the rlc_dl_ctrl control hook. Was const.
   std::atomic<uint32_t> byte_limit;
+  std::atomic<uint32_t> sdu_limit;   // runtime SDU-count ceiling (<= capacity)
 #else
   const uint32_t byte_limit;
+  const uint32_t sdu_limit;
 #endif
 
   /// Combined atomic state of the queue reflecting the number of SDUs and the number of bytes.

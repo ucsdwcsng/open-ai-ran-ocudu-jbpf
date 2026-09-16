@@ -268,17 +268,23 @@ struct jbpf_ran_generic_ctx {
     uint64_t srs_meta_data4; /* Used for the program to store metadata */
 };
 
-/* CONTROL context for the rlc_dl_ctrl hook.
- * srsRAN fills the identity + cur_byte_limit and passes a pointer to this struct
- * as ctx.data; the control codelet may WRITE new_byte_limit through ctx.data,
- * and srsRAN reads it back after the hook returns. new_byte_limit==0 means "no
- * change". This is the actuation path for dynamic RLC buffer management. */
+/* CONTROL context for the rlc_dl_ctrl hook (RLC AM DRBs only; not called for SRBs).
+ * srsRAN fills the identity + cur_* limits and passes a pointer to this struct
+ * as ctx.data; the control codelet may WRITE new_byte_limit / new_sdu_limit
+ * through ctx.data, and srsRAN reads them back after the hook returns. 0 means
+ * "no change"; other values are clamped by the gNB (byte limit to
+ * [one max PDCP PDU, configured queue-bytes], SDU limit to [1, configured queue-size]).
+ * This is the actuation path for dynamic RLC buffer management. */
 struct jbpf_rlc_ctrl_info {
     uint16_t du_ue_index;
-    uint8_t  is_srb;
-    uint8_t  rb_id;
+    uint8_t  is_srb;   /* always 0 (kept for layout compatibility) */
+    uint8_t  rb_id;    /* DRB id */
     uint32_t cur_byte_limit;   /* srsRAN -> codelet: the queue's current byte limit */
     uint32_t new_byte_limit;   /* codelet -> srsRAN: desired byte limit (0 = leave unchanged) */
+    uint32_t cur_sdu_limit;    /* srsRAN -> codelet: the queue's current SDU-count limit */
+    uint32_t new_sdu_limit;    /* codelet -> srsRAN: desired SDU-count limit (0 = leave unchanged) */
+    uint32_t cfg_byte_limit;   /* srsRAN -> codelet: CONFIGURED byte limit (queue-bytes); write it back to reset */
+    uint32_t cfg_sdu_limit;    /* srsRAN -> codelet: CONFIGURED SDU limit (queue-size = queue capacity) */
 };
   
 

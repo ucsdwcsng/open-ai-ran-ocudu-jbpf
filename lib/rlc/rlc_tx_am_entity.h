@@ -116,6 +116,9 @@ private:
 #ifdef JBPF_ENABLED
   /// Window size in bytes
   uint32_t tx_window_bytes = 0;
+
+  /// Runs the rlc_dl_ctrl control hook and applies the (clamped) byte/SDU limits it returns. DRBs only.
+  void handle_jbpf_rlc_ctrl();
 #endif
 
   /// Recycler for discarded PDUs (from tx_window) that shall be deleted by a different executor off the critical path
