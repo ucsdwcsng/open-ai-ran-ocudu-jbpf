@@ -1,7 +1,7 @@
 *.o
 *~
 *.pyc
-build
+/build
 debug_output.txt
 *.tmp
 helper_build_files/symver.map
