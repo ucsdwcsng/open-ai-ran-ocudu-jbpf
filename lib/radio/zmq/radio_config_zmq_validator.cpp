@@ -41,10 +41,12 @@ static bool validate_channel_args(const std::string& channel_args)
 {
   std::cmatch cmatch;
   std::regex  exp_tcp_socket(R"(^tcp:\/\/((([a-zA-Z0-9_\-])\.*)*([a-zA-Z0-9])*|\*):[0-9]*$)");
-  std::regex_match(channel_args.c_str(), cmatch, exp_tcp_socket);
-
-  if (cmatch.empty()) {
-    fmt::print("Channel arguments {} does not describe a valid TCP socket.\n", channel_args);
+  // ipc:// (unix-domain socket path) as well: cheaper per round trip than tcp loopback, which matters
+  // when the radio runs lock-step against a ZMQ broker.
+  std::regex exp_ipc_socket(R"(^ipc:\/\/\/[^\s]+$)");
+  if (!std::regex_match(channel_args.c_str(), cmatch, exp_tcp_socket) &&
+      !std::regex_match(channel_args.c_str(), cmatch, exp_ipc_socket)) {
+    fmt::print("Channel arguments {} does not describe a valid TCP or IPC socket.\n", channel_args);
     return false;
   }
 
