@@ -1069,6 +1069,39 @@ DECLARE_JBPF_HOOK(mac_sched_dl_mcs_ctrl,
     )
 )
 
+/* CONTROL hook: EdgeRIC-RT per-slot action intake. Fires once per cell per slot in
+ * intra_slice_scheduler::slot_indication, before DL scheduling. ctx.data points at an
+ * srsRAN-owned jbpf_mac_sched_slot_ctrl_info carrying this slot's RANtime; a control codelet
+ * writes the muApp action tagged with exactly this RANtime (status HIT), or leaves
+ * status NONE so the stock scheduler runs. Paired with DEFINE_JBPF_CTRL_HOOK(mac_sched_slot_ctrl)
+ * in intra_slice_scheduler.cpp. */
+DECLARE_JBPF_HOOK(mac_sched_slot_ctrl,
+    struct jbpf_ran_generic_ctx ctx,
+    ctx,
+    HOOK_PROTO(
+        struct jbpf_mac_sched_slot_ctrl_info *info),
+    HOOK_ASSIGN(
+        ctx.data = (uint64_t)info;
+        ctx.data_end = (uint64_t) ((uint8_t*)info + sizeof(struct jbpf_mac_sched_slot_ctrl_info));
+    )
+)
+
+/* EdgeRIC-RT per-slot report. Fires once per cell per slot in
+ * intra_slice_scheduler::post_process_results, after the slot is scheduled. ctx.data points at
+ * an srsRAN-owned jbpf_mac_sched_slot_report_info (RANtime, per-UE state of every UE, this
+ * slot's grants and the echo of the applied action), laid out as the nanopb rt_report struct.
+ * Paired with DEFINE_JBPF_HOOK(mac_sched_slot_report) in intra_slice_scheduler.cpp. */
+DECLARE_JBPF_HOOK(mac_sched_slot_report,
+    struct jbpf_ran_generic_ctx ctx,
+    ctx,
+    HOOK_PROTO(
+        struct jbpf_mac_sched_slot_report_info *info),
+    HOOK_ASSIGN(
+        ctx.data = (uint64_t)info;
+        ctx.data_end = (uint64_t) ((uint8_t*)info + sizeof(struct jbpf_mac_sched_slot_report_info));
+    )
+)
+
 /* L4Span: DL SDU marking hook. ctx.data points at the WRITABLE first segment of
  * the DL IP packet (the IP header + start of payload). A control codelet may
  * rewrite the ECN bits (IP TOS byte) + IP checksum in place; the modified packet
