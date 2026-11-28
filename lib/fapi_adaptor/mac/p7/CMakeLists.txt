@@ -23,3 +23,11 @@ add_library(ocudu_mac_to_fapi_p7_sector_fastpath_adaptor STATIC mac_fapi_p7_sect
         mac_fapi_p7_sector_fastpath_adaptor_factory_impl.cpp)
 target_link_libraries(ocudu_mac_to_fapi_p7_sector_fastpath_adaptor PRIVATE ocudu_mac_to_fapi_p7_fastpath_translator
         ocudu_fapi_to_mac_p7_fastpath_translator)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_mac_to_fapi_p7_fastpath_translator PRIVATE jbpf)
+endif (ENABLE_JBPF)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_fapi_to_mac_p7_fastpath_translator PRIVATE jbpf)
+endif (ENABLE_JBPF)
