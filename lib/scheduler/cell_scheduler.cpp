@@ -7,7 +7,11 @@
 #ifdef JBPF_ENABLED
 #include "jbpf_srsran_hooks.h"
 #include <algorithm>
+#include <atomic>
 DEFINE_JBPF_CTRL_HOOK(sched_prb_block);
+// EdgeRIC-on-Janus per-slot TTI counter (RANtime), read by the DL control hook in
+// intra_slice_scheduler.cpp. Incremented once per cell_scheduler::run_slot.
+std::atomic<uint32_t> janus_ran_tti{0};
 #endif
 
 using namespace ocudu;
@@ -99,6 +103,11 @@ void cell_scheduler::handle_crc_indication(const ul_crc_indication& crc_ind)
 
 void cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
 {
+#ifdef JBPF_ENABLED
+  // EdgeRIC-on-Janus RANtime: advance the per-slot TTI counter.
+  janus_ran_tti.fetch_add(1, std::memory_order_relaxed);
+#endif
+
   // Mark the start of the slot.
   slot_point sl_tx         = sl_tx_ext.without_hyper_sfn();
   auto       slot_start_tp = std::chrono::steady_clock::now();

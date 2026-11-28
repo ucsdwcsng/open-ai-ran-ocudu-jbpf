@@ -8,6 +8,16 @@
 #include "ocudu/ran/pdcch/search_space.h"
 #include "ocudu/support/math/mod_math_utils.h"
 
+#ifdef JBPF_ENABLED
+#include <atomic>
+#include <cstring>
+#include "jbpf_srsran_hooks.h"
+// EdgeRIC-on-Janus DL scheduling control hook (per-UE PRB-share actuation).
+DEFINE_JBPF_CTRL_HOOK(mac_sched_dl_ctrl);
+// Per-slot TTI counter, defined in cell_scheduler.cpp.
+extern std::atomic<uint32_t> janus_ran_tti;
+#endif
+
 using namespace ocudu;
 
 /// \brief Helper function to determine the expected number of PDSCHs that can be allocated per slot in a manner that
@@ -540,6 +550,28 @@ unsigned intra_slice_scheduler::schedule_dl_newtx_candidates(dl_ran_slice_candid
       max_grant_size = max_rbs_per_grant + rbs_missing;
     }
     ocudu_assert(max_grant_size > 0, "Invalid grant size.");
+
+#ifdef JBPF_ENABLED
+    // EdgeRIC-on-Janus DL scheduling control (Max-Weight via PRB-share): emit per-UE
+    // telemetry (rnti, tti, cqi, backlog, fair RB cap) and let a control codelet override
+    // this UE's max RB allocation for the slot. Applied only when the codelet sets
+    // new_rbs_valid (fresh muApp decision); otherwise the fair RB cap is used -> stock behaviour.
+    {
+      struct jbpf_mac_sched_dl_ctrl_info ci;
+      memset(&ci, 0, sizeof(ci));
+      ci.rnti             = (uint16_t)grant_builder.ue().crnti();
+      ci.du_ue_index      = (uint16_t)grant_builder.ue().ue_index();
+      ci.tti              = janus_ran_tti.load(std::memory_order_relaxed);
+      ci.cqi              = (uint32_t)grant_builder.ue().get_cc().channel_state_manager().get_wideband_cqi().value();
+      ci.dl_backlog_bytes = (uint32_t)grant_builder.pending_bytes().value();
+      ci.cur_max_rbs      = (uint32_t)max_grant_size;
+      ci.new_rbs_valid    = 0;
+      hook_mac_sched_dl_ctrl(&ci);
+      if (ci.new_rbs_valid != 0) {
+        max_grant_size = (int)ci.new_max_rbs;
+      }
+    }
+#endif
 
     // Derive recommended parameters for the DL newTx grant.
     vrb_interval alloc_vrbs = grant_builder.recommended_vrbs(used_dl_vrbs, max_grant_size);
