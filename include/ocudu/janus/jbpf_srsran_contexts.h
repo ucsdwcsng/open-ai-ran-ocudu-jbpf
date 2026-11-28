@@ -222,7 +222,51 @@ struct jbpf_rt_ue_action {
     uint8_t  reserved;
 };
 
-/* CONTROL context for mac_sched_slot_ctrl: once per cell per slot, before DL scheduling. 208 bytes. */
+/* EdgeRIC-RT on the slot-mailbox model (v2). Instead of deciding HIT/HOLD itself, a control codelet may hand
+ * the gNB up to JBPF_RT_MAX_SUBMIT actuations per slot (submit[] of jbpf_mac_sched_slot_ctrl_info): typed records
+ * with a target slot and a validity, which the gNB queues by target, applies at the start of exactly their target
+ * slot, keeps in force for their validity unless superseded, and reports one outcome each
+ * (mac_sched_slot_control_applied). The model and the names follow the slot mailbox of the WG2 slot control plane. */
+#define JBPF_RT_MAX_SUBMIT (4)
+
+/* api of jbpf_mac_sched_slot_ctrl_info: a v2 codelet sets it in every slot, with or without actuations. With it the
+ * gNB ignores status and ue[] and runs its mailbox; without it (v1) the codelet decides HIT/HOLD itself, as before. */
+#define JBPF_RT_API_MAILBOX (2)
+
+/* Target of an actuation (jbpf_rt_actuation.target_kind). */
+#define JBPF_RT_TARGET_NEXT  (0) /* the slot being decided */
+#define JBPF_RT_TARGET_TTI   (1) /* the slot whose RANtime (low 32 bits of the slot count) is target */
+#define JBPF_RT_TARGET_COUNT (2) /* that exact slot count */
+#define JBPF_RT_TARGET_AFTER (3) /* target slots after the slot being decided */
+
+/* Outcome of an actuation (jbpf_mac_sched_slot_control_applied_info.result). */
+#define JBPF_RT_RESULT_APPLIED    (0) /* applied at the start of its target slot */
+#define JBPF_RT_RESULT_MISSED     (1) /* its target slot passed first */
+#define JBPF_RT_RESULT_SUPERSEDED (2) /* replaced by a later actuation */
+#define JBPF_RT_RESULT_EXPIRED    (3) /* its validity ended: stock scheduler again */
+#define JBPF_RT_RESULT_INVALID    (4) /* malformed */
+#define JBPF_RT_RESULT_DISCARDED  (5) /* too far ahead, or the mailbox is full */
+
+/* Kind of an actuation. */
+#define JBPF_RT_KIND_DL_UE_WEIGHTS (0) /* per-UE DL weights: the EdgeRIC-RT PRB split */
+
+/* One actuation, codelet -> srsRAN. 176 bytes. */
+struct jbpf_rt_actuation {
+    uint64_t target;            /* see target_kind */
+    uint64_t t_src_report_ns;   /* echo of the source report time */
+    uint64_t t_sent_ns;         /* echo of the bridge send time */
+    uint32_t request_id;        /* the muApp's seq */
+    uint32_t validity_slots;    /* slots in force from the target slot unless superseded; 0 = 1 */
+    uint32_t src_tti;           /* RANtime of the report it was computed from */
+    uint32_t flags;             /* JBPF_RT_FLAG_* */
+    uint16_t target_kind;       /* JBPF_RT_TARGET_* */
+    uint16_t n;                 /* valid entries in ue[] */
+    uint32_t kind;              /* JBPF_RT_KIND_* */
+    struct jbpf_rt_ue_action ue[JBPF_RT_MAX_UES];
+};
+
+/* CONTROL context for mac_sched_slot_ctrl: once per cell per slot, before DL scheduling. The first 208 bytes are
+ * the v1 context, unchanged; the v2 fields follow. 928 bytes. */
 struct jbpf_mac_sched_slot_ctrl_info {
     uint64_t t_slot_ns;           /* srsRAN -> codelet: CLOCK_MONOTONIC at slot start */
     uint32_t ran_tti;             /* srsRAN -> codelet: RANtime of this slot */
@@ -244,6 +288,24 @@ struct jbpf_mac_sched_slot_ctrl_info {
     uint32_t n_bad;               /* codelet -> srsRAN: cumulative malformed actions */
     uint32_t n_hit;               /* codelet -> srsRAN: cumulative slots with a HIT */
     struct jbpf_rt_ue_action ue[JBPF_RT_MAX_UES];
+    /* v2 (slot mailbox). */
+    uint64_t slot_count;          /* srsRAN -> codelet: 64-bit RANtime of this slot, never wraps */
+    uint32_t n_submit;            /* codelet -> srsRAN: valid entries in submit[] (api JBPF_RT_API_MAILBOX) */
+    uint32_t api;                 /* codelet -> srsRAN: JBPF_RT_API_MAILBOX for v2; 0 (v1) otherwise */
+    struct jbpf_rt_actuation submit[JBPF_RT_MAX_SUBMIT];
+};
+
+/* Outcome of one actuation (v2), srsRAN -> codelet, fired once per outcome by mac_sched_slot_control_applied: the
+ * counterpart of the seam slot.control_applied of the WG2 slot control plane. 40 bytes. */
+struct jbpf_mac_sched_slot_control_applied_info {
+    uint64_t slot_count;          /* slot at which the scheduler acted (applied slot, or slot seen when missed) */
+    uint64_t target_count;        /* the resolved target slot (0 when it could not be resolved) */
+    uint64_t t_slot_ns;           /* CLOCK_MONOTONIC at the start of that slot */
+    uint32_t request_id;
+    uint32_t result;              /* JBPF_RT_RESULT_* */
+    uint16_t kind;                /* JBPF_RT_KIND_* */
+    uint16_t cell_id;
+    uint32_t pad;
 };
 
 /* Per-UE entry of the EdgeRIC-RT slot report. Same layout as nanopb rt_ue (15 x uint32). */

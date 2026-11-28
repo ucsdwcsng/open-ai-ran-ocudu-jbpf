@@ -853,6 +853,207 @@ TEST(edgeric_rt_apportion_test, quotas_sum_to_total_and_follow_weights)
   ASSERT_EQ(qt[1], 51);
 }
 
+// EdgeRIC-RT v2: the slot mailbox.
+namespace {
+
+edgeric_rt::actuation make_actuation(uint32_t                                       id,
+                                     edgeric_rt::target_kind                        kind,
+                                     uint64_t                                       target,
+                                     uint32_t                                       validity = 1,
+                                     std::initializer_list<std::pair<unsigned, uint32_t>> weights = {{0, 1}})
+{
+  edgeric_rt::actuation a;
+  a.request_id     = id;
+  a.target         = kind;
+  a.target_value   = target;
+  a.validity_slots = validity;
+  a.action.seq     = id;
+  for (const auto& [ue, w] : weights) {
+    a.action.ues.push_back(edgeric_rt::ue_weight{to_du_ue_index(ue), w});
+  }
+  return a;
+}
+
+/// Runs slots [from, to) with nothing submitted and returns how many of them had an actuation in force.
+unsigned run_slots(edgeric_rt::slot_mailbox& mbx, uint64_t from, uint64_t to)
+{
+  unsigned in_force = 0;
+  for (uint64_t sl = from; sl != to; ++sl) {
+    mbx.begin_slot(sl);
+    in_force += mbx.on_slot() != nullptr ? 1 : 0;
+  }
+  return in_force;
+}
+
+std::vector<std::pair<uint32_t, edgeric_rt::actuation_result>> drain(edgeric_rt::slot_mailbox& mbx)
+{
+  std::vector<std::pair<uint32_t, edgeric_rt::actuation_result>> out;
+  for (const auto& o : mbx.outcomes()) {
+    out.emplace_back(o.request_id, o.result);
+  }
+  mbx.clear_outcomes();
+  return out;
+}
+
+using res = edgeric_rt::actuation_result;
+using tk  = edgeric_rt::target_kind;
+
+} // namespace
+
+TEST(edgeric_rt_mailbox_test, actuation_applies_in_exactly_its_target_slot_and_expires)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(10);
+  ASSERT_TRUE(mbx.submit(make_actuation(1, tk::at_count, 13)));
+  ASSERT_EQ(mbx.on_slot(), nullptr);
+  ASSERT_EQ(run_slots(mbx, 11, 13), 0U);
+
+  mbx.begin_slot(13);
+  const edgeric_rt::actuation* a = mbx.on_slot();
+  ASSERT_NE(a, nullptr);
+  ASSERT_EQ(a->request_id, 1U);
+  ASSERT_EQ(mbx.status(), edgeric_rt::slot_status::hit);
+  ASSERT_EQ(mbx.active_target_count(), 13U);
+  ASSERT_EQ(mbx.outcomes().size(), 1U);
+  ASSERT_EQ(mbx.outcomes()[0].result, res::applied);
+  ASSERT_EQ(mbx.outcomes()[0].slot_count, 13U);
+  mbx.clear_outcomes();
+
+  // Validity of one slot: the stock scheduler runs again in slot 14.
+  mbx.begin_slot(14);
+  ASSERT_EQ(mbx.on_slot(), nullptr);
+  ASSERT_EQ(mbx.status(), edgeric_rt::slot_status::none);
+  ASSERT_EQ(drain(mbx), (std::vector<std::pair<uint32_t, res>>{{1, res::expired}}));
+  ASSERT_EQ(mbx.get_counters().n_hit, 1U);
+}
+
+TEST(edgeric_rt_mailbox_test, validity_keeps_the_actuation_in_force_as_hold)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(100);
+  ASSERT_TRUE(mbx.submit(make_actuation(7, tk::next, 0, 4)));
+  ASSERT_NE(mbx.on_slot(), nullptr);
+  ASSERT_EQ(mbx.status(), edgeric_rt::slot_status::hit);
+  for (uint64_t sl = 101; sl != 104; ++sl) {
+    mbx.begin_slot(sl);
+    ASSERT_NE(mbx.on_slot(), nullptr) << sl;
+    ASSERT_EQ(mbx.status(), edgeric_rt::slot_status::hold) << sl;
+  }
+  mbx.begin_slot(104);
+  ASSERT_EQ(mbx.on_slot(), nullptr);
+  ASSERT_EQ(drain(mbx), (std::vector<std::pair<uint32_t, res>>{{7, res::applied}, {7, res::expired}}));
+}
+
+TEST(edgeric_rt_mailbox_test, later_actuation_supersedes_the_one_in_force)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(0);
+  ASSERT_TRUE(mbx.submit(make_actuation(1, tk::next, 0, 10)));
+  ASSERT_TRUE(mbx.submit(make_actuation(2, tk::at_count, 2, 1)));
+  ASSERT_NE(mbx.on_slot(), nullptr);
+  ASSERT_EQ(run_slots(mbx, 1, 2), 1U);
+  mbx.begin_slot(2);
+  const edgeric_rt::actuation* a = mbx.on_slot();
+  ASSERT_NE(a, nullptr);
+  ASSERT_EQ(a->request_id, 2U);
+  ASSERT_EQ(drain(mbx),
+            (std::vector<std::pair<uint32_t, res>>{{1, res::applied}, {1, res::superseded}, {2, res::applied}}));
+  // The superseding actuation's own validity counts; the first one does not come back.
+  ASSERT_EQ(run_slots(mbx, 3, 20), 0U);
+}
+
+TEST(edgeric_rt_mailbox_test, pending_actuation_for_the_same_slot_is_replaced_by_the_later_one)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(5);
+  ASSERT_TRUE(mbx.submit(make_actuation(1, tk::at_count, 8)));
+  ASSERT_TRUE(mbx.submit(make_actuation(2, tk::at_count, 8)));
+  ASSERT_EQ(mbx.nof_pending(), 1U);
+  ASSERT_EQ(drain(mbx), (std::vector<std::pair<uint32_t, res>>{{1, res::superseded}}));
+  ASSERT_EQ(run_slots(mbx, 5, 8), 0U);
+  mbx.begin_slot(8);
+  ASSERT_EQ(mbx.on_slot()->request_id, 2U);
+  ASSERT_EQ(mbx.get_counters().n_overwritten, 1U);
+}
+
+TEST(edgeric_rt_mailbox_test, late_and_skipped_targets_are_missed)
+{
+  edgeric_rt::slot_mailbox mbx;
+  // Late at submission.
+  mbx.begin_slot(50);
+  ASSERT_FALSE(mbx.submit(make_actuation(1, tk::at_count, 49)));
+  ASSERT_EQ(drain(mbx), (std::vector<std::pair<uint32_t, res>>{{1, res::target_slot_missed}}));
+  // Its slot is skipped: the scheduler jumps from 50 to 54.
+  ASSERT_TRUE(mbx.submit(make_actuation(2, tk::at_count, 52)));
+  ASSERT_EQ(mbx.on_slot(), nullptr);
+  mbx.begin_slot(54);
+  ASSERT_EQ(mbx.on_slot(), nullptr);
+  ASSERT_EQ(mbx.outcomes().size(), 1U);
+  ASSERT_EQ(mbx.outcomes()[0].result, res::target_slot_missed);
+  ASSERT_EQ(mbx.outcomes()[0].slot_count, 54U);
+  ASSERT_EQ(mbx.outcomes()[0].target_count, 52U);
+  ASSERT_EQ(mbx.get_counters().n_late, 2U);
+}
+
+TEST(edgeric_rt_mailbox_test, too_far_ahead_or_full_is_discarded)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(0);
+  ASSERT_FALSE(mbx.submit(make_actuation(1, tk::after, edgeric_rt::slot_mailbox::max_lead_slots + 1)));
+  ASSERT_TRUE(mbx.submit(make_actuation(2, tk::after, edgeric_rt::slot_mailbox::max_lead_slots)));
+  for (unsigned i = 1; i != edgeric_rt::slot_mailbox::max_pending; ++i) {
+    ASSERT_TRUE(mbx.submit(make_actuation(10 + i, tk::after, i)));
+  }
+  ASSERT_EQ(mbx.nof_pending(), edgeric_rt::slot_mailbox::max_pending);
+  ASSERT_FALSE(mbx.submit(make_actuation(99, tk::after, 500)));
+  const auto out = drain(mbx);
+  ASSERT_EQ(out, (std::vector<std::pair<uint32_t, res>>{{1, res::discarded}, {99, res::discarded}}));
+  ASSERT_EQ(mbx.get_counters().n_early, 2U);
+}
+
+TEST(edgeric_rt_mailbox_test, ranTime_target_resolves_across_the_32_bit_wrap)
+{
+  edgeric_rt::slot_mailbox mbx;
+  const uint64_t           now = (uint64_t{1} << 32) - 2;
+  mbx.begin_slot(now);
+  // RANtime 1 is three slots ahead, past the wrap of the low 32 bits.
+  ASSERT_TRUE(mbx.submit(make_actuation(1, tk::at_tti, 1)));
+  // RANtime now - 1 lies behind.
+  ASSERT_FALSE(mbx.submit(make_actuation(2, tk::at_tti, static_cast<uint32_t>(now - 1))));
+  ASSERT_EQ(run_slots(mbx, now, now + 3), 0U);
+  mbx.begin_slot(now + 3);
+  ASSERT_NE(mbx.on_slot(), nullptr);
+  ASSERT_EQ(mbx.active_target_count(), (uint64_t{1} << 32) + 1);
+}
+
+TEST(edgeric_rt_mailbox_test, malformed_actuations_are_invalid)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(3);
+  ASSERT_FALSE(mbx.submit(make_actuation(1, tk::next, 0, 1, {})));
+  ASSERT_FALSE(mbx.submit(make_actuation(2, tk::next, 0, 1, {{0, 0}, {1, 0}})));
+  ASSERT_FALSE(mbx.submit(make_actuation(3, tk::after, 0)));
+  ASSERT_FALSE(mbx.submit(make_actuation(4, static_cast<tk>(0xff), 0)));
+  ASSERT_TRUE(mbx.idle());
+  ASSERT_EQ(mbx.get_counters().n_bad, 4U);
+  ASSERT_EQ(mbx.get_counters().n_rx, 4U);
+}
+
+TEST(edgeric_rt_mailbox_test, clear_discards_what_is_pending_and_in_force)
+{
+  edgeric_rt::slot_mailbox mbx;
+  mbx.begin_slot(0);
+  ASSERT_TRUE(mbx.submit(make_actuation(1, tk::next, 0, 5)));
+  ASSERT_TRUE(mbx.submit(make_actuation(2, tk::after, 7)));
+  ASSERT_NE(mbx.on_slot(), nullptr);
+  mbx.clear_outcomes();
+  mbx.clear();
+  ASSERT_TRUE(mbx.idle());
+  ASSERT_EQ(mbx.status(), edgeric_rt::slot_status::none);
+  ASSERT_EQ(drain(mbx), (std::vector<std::pair<uint32_t, res>>{{2, res::discarded}, {1, res::discarded}}));
+}
+
+
 class scheduler_edgeric_rt_test : public scheduler_policy_test
 {
 protected:

@@ -198,8 +198,17 @@ private:
   unsigned rt_n_weighted = 0;
   unsigned rt_n_sel      = 0;
 #ifdef JBPF_ENABLED
-  /// Cumulative codelet counters, as last reported by the control codelet.
+  /// Cumulative codelet counters, as last reported by the control codelet (v1) or kept by the mailbox (v2).
   std::array<uint32_t, 6> rt_counters = {};
+  /// 64-bit RANtime: advanced with rt_tti, which is its low 32 bits; never wraps.
+  uint64_t rt_slot_count = 0;
+  /// EdgeRIC-RT v2: the slot mailbox of the cell, and whether the control codelet uses it.
+  edgeric_rt::slot_mailbox rt_mbx;
+  bool                     rt_v2 = false;
+  /// Ends the v2 mode (codelet unloaded or back to v1): what is pending or in force ends as discarded.
+  void rt_leave_v2();
+  /// Hands the mailbox's outcomes of this slot to mac_sched_slot_control_applied, then drops them.
+  void rt_emit_outcomes();
 #endif
   static_vector<rt_ue_outcome, edgeric_rt::max_ues> rt_out;
 };

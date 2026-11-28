@@ -19,6 +19,7 @@ DEFINE_JBPF_CTRL_HOOK(mac_sched_dl_ctrl);
 // EdgeRIC-RT: per-slot action intake (control) and per-slot report.
 DEFINE_JBPF_CTRL_HOOK(mac_sched_slot_ctrl);
 DEFINE_JBPF_HOOK(mac_sched_slot_report);
+DEFINE_JBPF_HOOK(mac_sched_slot_control_applied);
 // Per-slot TTI counter, defined in cell_scheduler.cpp.
 extern std::atomic<uint32_t> janus_ran_tti;
 
@@ -188,7 +189,11 @@ void intra_slice_scheduler::slot_indication(slot_point sl_tx)
 
   // EdgeRIC-RT: RANtime advances by the slots elapsed, so a skipped slot still counts and the muApp's action tags stay
   // aligned with the slot they target.
-  rt_tti += rt_last_sl.valid() ? static_cast<uint32_t>(std::max(1, sl_tx - rt_last_sl)) : 1U;
+  const uint32_t rt_elapsed = rt_last_sl.valid() ? static_cast<uint32_t>(std::max(1, sl_tx - rt_last_sl)) : 1U;
+  rt_tti += rt_elapsed;
+#ifdef JBPF_ENABLED
+  rt_slot_count += rt_elapsed;
+#endif
   rt_last_sl    = sl_tx;
   rt_act        = {};
   rt_dl_done    = false;
@@ -213,6 +218,9 @@ void intra_slice_scheduler::rt_run_ctrl_hook()
   const bool report_on = EDGERIC_RT_HOOK_ATTACHED(mac_sched_slot_report);
   rt_t_slot_ns         = (ctrl_on or report_on) ? rt_monotonic_ns() : 0;
   if (not ctrl_on) {
+    if (rt_v2) {
+      rt_leave_v2();
+    }
     return;
   }
 
@@ -222,8 +230,57 @@ void intra_slice_scheduler::rt_run_ctrl_hook()
   ci.ran_tti   = rt_tti;
   ci.cell_id   = static_cast<uint16_t>(cell_alloc.cell_index());
   ci.is_dl     = cell_alloc.cfg.is_dl_enabled(pdcch_slot) ? 1 : 0;
+  ci.slot_count = rt_slot_count;
   hook_mac_sched_slot_ctrl(&ci);
 
+  if (ci.api == JBPF_RT_API_MAILBOX) {
+    // v2: the codelet hands in actuations; the mailbox applies them at their target slot and keeps the outcomes.
+    rt_v2 = true;
+    rt_mbx.begin_slot(rt_slot_count);
+    const unsigned n_submit = std::min(ci.n_submit, static_cast<uint32_t>(JBPF_RT_MAX_SUBMIT));
+    for (unsigned i = 0; i != n_submit; ++i) {
+      const struct jbpf_rt_actuation& sub = ci.submit[i];
+      edgeric_rt::actuation           act;
+      act.request_id = sub.request_id;
+      // An unknown target kind is rejected by the mailbox as invalid.
+      act.target                 = sub.target_kind <= static_cast<uint16_t>(edgeric_rt::target_kind::after)
+                                       ? static_cast<edgeric_rt::target_kind>(sub.target_kind)
+                                       : static_cast<edgeric_rt::target_kind>(0xffU);
+      act.target_value           = sub.target;
+      act.validity_slots         = sub.validity_slots;
+      act.action.seq             = sub.request_id;
+      act.action.src_tti         = sub.src_tti;
+      act.action.flags           = sub.flags;
+      act.action.t_src_report_ns = sub.t_src_report_ns;
+      act.action.t_sent_ns       = sub.t_sent_ns;
+      // An unknown kind keeps no UE and is rejected as invalid.
+      if (sub.kind == JBPF_RT_KIND_DL_UE_WEIGHTS) {
+        const unsigned n = std::min(static_cast<unsigned>(sub.n), static_cast<unsigned>(JBPF_RT_MAX_UES));
+        for (unsigned k = 0; k != n; ++k) {
+          const auto& e = sub.ue[k];
+          if (e.weight > 0 and e.du_ue_index < MAX_NOF_DU_UES) {
+            act.action.ues.push_back(edgeric_rt::ue_weight{to_du_ue_index(e.du_ue_index), e.weight});
+          }
+        }
+      }
+      rt_mbx.submit(act);
+    }
+    const edgeric_rt::actuation*        in_force = rt_mbx.on_slot();
+    const edgeric_rt::mailbox_counters& c        = rt_mbx.get_counters();
+    rt_counters = {c.n_rx, c.n_late, c.n_early, c.n_overwritten, c.n_bad, c.n_hit};
+    if (in_force != nullptr) {
+      rt_act        = in_force->action;
+      rt_act.status = rt_mbx.status();
+      rt_act.tti    = static_cast<uint32_t>(rt_mbx.active_target_count());
+    }
+    rt_emit_outcomes();
+    return;
+  }
+  if (rt_v2) {
+    rt_leave_v2();
+  }
+
+  // v1: the codelet decided HIT/HOLD itself.
   rt_counters = {ci.n_rx, ci.n_late, ci.n_early, ci.n_overwritten, ci.n_bad, ci.n_hit};
 
   // Only an action tagged with exactly this RANtime is a HIT; HOLD re-applies the last HIT within its budget.
@@ -248,6 +305,35 @@ void intra_slice_scheduler::rt_run_ctrl_hook()
   }
 #endif
 }
+
+#ifdef JBPF_ENABLED
+void intra_slice_scheduler::rt_leave_v2()
+{
+  rt_mbx.begin_slot(rt_slot_count);
+  rt_mbx.clear();
+  rt_emit_outcomes();
+  rt_v2 = false;
+}
+
+void intra_slice_scheduler::rt_emit_outcomes()
+{
+  if (EDGERIC_RT_HOOK_ATTACHED(mac_sched_slot_control_applied)) {
+    for (const edgeric_rt::actuation_outcome& o : rt_mbx.outcomes()) {
+      struct jbpf_mac_sched_slot_control_applied_info info;
+      std::memset(&info, 0, sizeof(info));
+      info.slot_count   = o.slot_count;
+      info.target_count = o.target_count;
+      info.t_slot_ns    = rt_t_slot_ns;
+      info.request_id   = o.request_id;
+      info.result       = static_cast<uint32_t>(o.result);
+      info.kind         = static_cast<uint16_t>(o.kind);
+      info.cell_id      = static_cast<uint16_t>(cell_alloc.cell_index());
+      hook_mac_sched_slot_control_applied(&info);
+    }
+  }
+  rt_mbx.clear_outcomes();
+}
+#endif
 
 void intra_slice_scheduler::rt_publish_report()
 {

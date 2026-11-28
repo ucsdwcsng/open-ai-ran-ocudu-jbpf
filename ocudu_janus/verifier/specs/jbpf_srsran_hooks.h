@@ -8,8 +8,8 @@
  * control hook sched_prb_block, used by the E3Controller codelets.
  * UCSD/TAMU: the L2/MAC/PDCP/RLC/RRC/NGAP/E1AP/FAPI telemetry hooks of srsRAN_Project_jbpf,
  * ported to OCUDU, plus the control hooks rlc_dl_ctrl, pdcp_dl_sdu_segment, mac_sched_dl_ctrl,
- * mac_sched_dl_mcs_ctrl and the EdgeRIC-RT slot hooks mac_sched_slot_ctrl and
- * mac_sched_slot_report. capture_xran_packet is shared by both.
+ * mac_sched_dl_mcs_ctrl and the EdgeRIC-RT slot hooks mac_sched_slot_ctrl, mac_sched_slot_report
+ * and mac_sched_slot_control_applied. capture_xran_packet is shared by both.
  *
  * UE Indexing Across Subsystems
  *
@@ -1232,6 +1232,21 @@ DECLARE_JBPF_HOOK(mac_sched_slot_report,
     HOOK_ASSIGN(
         ctx.data = (uint64_t)info;
         ctx.data_end = (uint64_t) ((uint8_t*)info + sizeof(struct jbpf_mac_sched_slot_report_info));
+    )
+)
+
+/* EdgeRIC-RT v2 (slot mailbox): one outcome per actuation (applied, missed, superseded, expired, invalid,
+ * discarded), fired in intra_slice_scheduler::slot_indication when the mailbox resolves it. ctx.data points at a
+ * jbpf_mac_sched_slot_control_applied_info. The counterpart of the seam slot.control_applied of the WG2 slot control
+ * plane. Paired with DEFINE_JBPF_HOOK(mac_sched_slot_control_applied) in intra_slice_scheduler.cpp. */
+DECLARE_JBPF_HOOK(mac_sched_slot_control_applied,
+    struct jbpf_ran_generic_ctx ctx,
+    ctx,
+    HOOK_PROTO(
+        struct jbpf_mac_sched_slot_control_applied_info *info),
+    HOOK_ASSIGN(
+        ctx.data = (uint64_t)info;
+        ctx.data_end = (uint64_t) ((uint8_t*)info + sizeof(struct jbpf_mac_sched_slot_control_applied_info));
     )
 )
 
