@@ -24,3 +24,9 @@ target_link_libraries(ocudu_ofh_transmitter
         ocudu_instrumentation
         ocudulog
         ocuduvec)
+
+if (ENABLE_JBPF)
+    # The transmitter fires capture_xran_packet on every DL frame. The hook is defined (DEFINE_JBPF_HOOK) in the
+    # receiver, which fires it on UL packets, so the transmitter needs the receiver to link on its own (unit tests).
+    target_link_libraries(ocudu_ofh_transmitter jbpf ocudu_ofh_receiver)
+endif (ENABLE_JBPF)

@@ -155,6 +155,151 @@ struct jbpf_mac_sched_ctx {
 };
 
 
+/* MAC scheduler DL control (EdgeRIC-style Max-Weight via PRB-share).
+ * Fires per-UE per-slot at the DL grant point (scheduler_time_rr::alloc_dl_ue_newtx),
+ * which is scheduler-policy-agnostic and works under the round-robin scheduler
+ * (the PF scheduler in this fork collapses with >=2 UEs). srsRAN fills the
+ * telemetry (rnti..cur_max_rbs) and passes a pointer to this struct as ctx.data;
+ * a control codelet may WRITE new_max_rbs (+ set new_rbs_valid) to OVERRIDE the
+ * per-UE maximum RB allocation for this slot -- i.e. the muApp turns a per-UE
+ * weight into a share of the cell's PRBs (EdgeRIC's weight->PRB mechanism).
+ * All fields are plain integers so the eBPF codelet needs no floating point. */
+struct jbpf_mac_sched_dl_ctrl_info {
+    uint16_t rnti;             /* srsRAN -> codelet */
+    uint16_t du_ue_index;      /* srsRAN -> codelet */
+    uint32_t tti;              /* srsRAN -> codelet: RANtime slot counter */
+    uint32_t cqi;              /* srsRAN -> codelet: wideband CQI */
+    uint32_t dl_backlog_bytes; /* srsRAN -> codelet: pending DL newTx bytes (backlog) */
+    uint32_t cur_max_rbs;      /* srsRAN -> codelet: fair per-UE RB cap this slot (reference) */
+    uint32_t new_rbs_valid;    /* codelet -> srsRAN: nonzero = apply new_max_rbs */
+    uint32_t new_max_rbs;      /* codelet -> srsRAN: per-UE RB-share cap (weight->PRBs) */
+};
+
+/* CONTROL context for the mac_sched_dl_mcs_ctrl hook: per-UE DL MCS override at
+ * the PDSCH MCS-selection (link-adaptation) point. All integers (no FP). */
+struct jbpf_mac_sched_dl_mcs_ctrl_info {
+    uint16_t rnti;             /* srsRAN -> codelet */
+    uint16_t du_ue_index;      /* srsRAN -> codelet */
+    uint32_t tti;              /* srsRAN -> codelet: RANtime slot counter */
+    uint32_t cqi;              /* srsRAN -> codelet: wideband CQI */
+    uint32_t mcs_table;        /* srsRAN -> codelet: PDSCH MCS table (0 qam64, 1 qam256, 2 qam64LowSe) */
+    uint32_t cur_mcs;          /* srsRAN -> codelet: link-adaptation chosen DL MCS (reference) */
+    uint32_t new_mcs_valid;    /* codelet -> srsRAN: nonzero = apply new_mcs */
+    uint32_t new_mcs;          /* codelet -> srsRAN: per-UE DL MCS override (0..31) */
+};
+
+/* EdgeRIC-RT: per-TTI synchronized DL scheduling loop (paper: EdgeRIC, NSDI'24, RT-E2).
+ * Every slot the gNB reports per-UE state tagged with RANtime (mac_sched_slot_report) and, before
+ * DL scheduling, asks a control codelet for the muApp action tagged with this exact RANtime
+ * (mac_sched_slot_ctrl). An action is applied only in the TTI it was computed for; any other slot
+ * runs the stock scheduler. All fields are integers (eBPF has no floating point). */
+#define JBPF_RT_MAX_UES (16)
+
+/* Slot status of mac_sched_slot_ctrl (codelet -> srsRAN). */
+#define JBPF_RT_STATUS_NONE (0) /* no action for this TTI: stock scheduler */
+#define JBPF_RT_STATUS_HIT  (1) /* action tagged with this exact RANtime */
+#define JBPF_RT_STATUS_HOLD (2) /* last HIT re-applied within the action's hold budget */
+
+/* Action flags (act_flags). */
+#define JBPF_RT_FLAG_WORK_CONSERVING (0x1u) /* hand RBs a UE cannot use to the next UE */
+#define JBPF_RT_FLAG_GREEDY_PDCCH    (0x2u) /* let DL use the whole PDCCH budget */
+
+/* Per-UE flags of the slot report (jbpf_rt_ue_report.flags). */
+#define JBPF_RT_UE_FALLBACK  (0x01u) /* UE in fallback mode (not slice-scheduled) */
+#define JBPF_RT_UE_CANDIDATE (0x02u) /* UE was a DL newTx candidate this slot */
+#define JBPF_RT_UE_SELECTED  (0x04u) /* UE got a DL newTx grant on the EdgeRIC path */
+#define JBPF_RT_UE_PDCCH_FAIL (0x08u) /* PDCCH allocation failed on the EdgeRIC path */
+#define JBPF_RT_UE_UCI_FAIL  (0x10u) /* UCI (HARQ-ACK) allocation failed on the EdgeRIC path */
+#define JBPF_RT_UE_IN_ACTION (0x20u) /* UE had a nonzero weight in the applied action */
+#define JBPF_RT_UE_NO_QUOTA  (0x40u) /* UE's weight share rounded to 0 RBs */
+#define JBPF_RT_UE_OVER_PDCCH (0x80u) /* UE not tried: DL PDCCH budget exhausted */
+
+/* Per-UE entry of an EdgeRIC-RT action (muApp -> codelet -> srsRAN). 8 bytes. */
+struct jbpf_rt_ue_action {
+    uint32_t weight;      /* scheduling weight, any positive scale; 0 = do not schedule */
+    uint16_t du_ue_index; /* DU UE index the weight is for */
+    uint8_t  flags;       /* reserved */
+    uint8_t  reserved;
+};
+
+/* CONTROL context for mac_sched_slot_ctrl: once per cell per slot, before DL scheduling. 208 bytes. */
+struct jbpf_mac_sched_slot_ctrl_info {
+    uint64_t t_slot_ns;           /* srsRAN -> codelet: CLOCK_MONOTONIC at slot start */
+    uint32_t ran_tti;             /* srsRAN -> codelet: RANtime of this slot */
+    uint16_t cell_id;             /* srsRAN -> codelet */
+    uint8_t  is_dl;               /* srsRAN -> codelet: the slot carries DL */
+    uint8_t  pad0;
+    uint32_t status;              /* codelet -> srsRAN: JBPF_RT_STATUS_* */
+    uint32_t act_seq;             /* codelet -> srsRAN: seq of the applied action */
+    uint32_t act_tti;             /* codelet -> srsRAN: target RANtime of the applied action */
+    uint32_t act_src_tti;         /* codelet -> srsRAN: RANtime of the report it was computed from */
+    uint32_t act_flags;           /* codelet -> srsRAN: JBPF_RT_FLAG_* */
+    uint32_t n;                   /* codelet -> srsRAN: valid entries in ue[] */
+    uint64_t act_t_src_report_ns; /* codelet -> srsRAN: echo of the source report time */
+    uint64_t act_t_sent_ns;       /* codelet -> srsRAN: echo of the bridge send time */
+    uint32_t n_rx;                /* codelet -> srsRAN: cumulative actions received */
+    uint32_t n_late;              /* codelet -> srsRAN: cumulative actions that arrived after their TTI */
+    uint32_t n_early;             /* codelet -> srsRAN: cumulative actions too far ahead */
+    uint32_t n_overwritten;       /* codelet -> srsRAN: cumulative actions replaced by a newer one */
+    uint32_t n_bad;               /* codelet -> srsRAN: cumulative malformed actions */
+    uint32_t n_hit;               /* codelet -> srsRAN: cumulative slots with a HIT */
+    struct jbpf_rt_ue_action ue[JBPF_RT_MAX_UES];
+};
+
+/* Per-UE entry of the EdgeRIC-RT slot report. Same layout as nanopb rt_ue (15 x uint32). */
+struct jbpf_rt_ue_report {
+    uint32_t du_ue_index;
+    uint32_t rnti;
+    uint32_t cqi;              /* last reported wideband CQI */
+    uint32_t eff_cqi_x100;     /* CQI after the OLLA offset, x100 */
+    uint32_t olla_mcs;         /* MCS link adaptation would pick now (qam64 table) */
+    uint32_t dl_pending_bytes; /* DL backlog after this slot's grants */
+    uint32_t free_harqs;       /* empty DL HARQ processes */
+    uint32_t dl_prbs;          /* PRBs granted this slot (newTx + reTx) */
+    uint32_t newtx_tbs;        /* TB bytes of new transmissions this slot */
+    uint32_t retx_tbs;         /* TB bytes of retransmissions this slot */
+    uint32_t dl_mcs;           /* MCS granted this slot (max over grants) */
+    uint32_t drb_bytes;        /* DRB SDU bytes scheduled this slot (no padding, no CEs) */
+    uint32_t rb_quota;         /* RB quota from the applied action (EdgeRIC path) */
+    uint32_t weight;           /* weight from the applied action */
+    uint32_t flags;            /* JBPF_RT_UE_* */
+};
+
+/* Context of mac_sched_slot_report: once per cell per slot, after the slot is scheduled.
+ * Byte-identical to the nanopb struct of rt_report.proto (uint64 fields, uint32 fields,
+ * pb_size_t ue_count, ue[16]), so the codelet can output it as is. 1080 bytes. */
+struct jbpf_mac_sched_slot_report_info {
+    uint64_t t_slot_ns;           /* CLOCK_MONOTONIC at slot start */
+    uint64_t t_report_ns;         /* CLOCK_MONOTONIC when the report is emitted */
+    uint64_t act_t_src_report_ns; /* echo of the applied action */
+    uint64_t act_t_sent_ns;       /* echo of the applied action */
+    uint32_t ran_tti;             /* RANtime of this slot */
+    uint32_t sfn;
+    uint32_t slot;
+    uint32_t is_dl;
+    uint32_t dl_mask;             /* bit k set if slot (ran_tti + k) carries DL */
+    uint32_t dl_rbs_avail;        /* RBs available for DL newTx this slot (R_total) */
+    uint32_t dl_rbs_used;         /* RBs granted to UE PDSCHs this slot */
+    uint32_t n_weighted;          /* UEs with a nonzero weight in the applied action */
+    uint32_t n_sel;               /* UEs granted on the EdgeRIC path */
+    uint32_t act_status;          /* JBPF_RT_STATUS_* */
+    uint32_t act_seq;
+    uint32_t act_tti;
+    uint32_t act_src_tti;
+    uint32_t act_flags;
+    uint32_t n_rx;
+    uint32_t n_late;
+    uint32_t n_early;
+    uint32_t n_overwritten;
+    uint32_t n_bad;
+    uint32_t n_hit;
+    uint32_t cell_id;
+    uint16_t ue_count;            /* valid entries in ue[] (nanopb pb_size_t) */
+    uint16_t pad0;
+    struct jbpf_rt_ue_report ue[JBPF_RT_MAX_UES];
+};
+
+
 /* E1 context info */
 struct jbpf_cucp_e1_ctx_info {
     uint16_t ctx_id;   /* Context id (could be implementation specific) */
@@ -304,6 +449,25 @@ struct jbpf_ran_generic_ctx {
     uint64_t srs_meta_data2; /* Used for the program to store metadata */
     uint64_t srs_meta_data3; /* Used for the program to store metadata */
     uint64_t srs_meta_data4; /* Used for the program to store metadata */
+};
+
+/* CONTROL context for the rlc_dl_ctrl hook (RLC AM DRBs only; not called for SRBs).
+ * srsRAN fills the identity + cur_* limits and passes a pointer to this struct
+ * as ctx.data; the control codelet may WRITE new_byte_limit / new_sdu_limit
+ * through ctx.data, and srsRAN reads them back after the hook returns. 0 means
+ * "no change"; other values are clamped by the gNB (byte limit to
+ * [one max PDCP PDU, configured queue-bytes], SDU limit to [1, configured queue-size]).
+ * This is the actuation path for dynamic RLC buffer management. */
+struct jbpf_rlc_ctrl_info {
+    uint16_t du_ue_index;
+    uint8_t  is_srb;   /* always 0 (kept for layout compatibility) */
+    uint8_t  rb_id;    /* DRB id */
+    uint32_t cur_byte_limit;   /* srsRAN -> codelet: the queue's current byte limit */
+    uint32_t new_byte_limit;   /* codelet -> srsRAN: desired byte limit (0 = leave unchanged) */
+    uint32_t cur_sdu_limit;    /* srsRAN -> codelet: the queue's current SDU-count limit */
+    uint32_t new_sdu_limit;    /* codelet -> srsRAN: desired SDU-count limit (0 = leave unchanged) */
+    uint32_t cfg_byte_limit;   /* srsRAN -> codelet: CONFIGURED byte limit (queue-bytes); write it back to reset */
+    uint32_t cfg_sdu_limit;    /* srsRAN -> codelet: CONFIGURED SDU limit (queue-size = queue capacity) */
 };
   
 

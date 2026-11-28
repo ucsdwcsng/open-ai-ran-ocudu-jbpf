@@ -5,6 +5,10 @@
 #include "ocudu/adt/static_vector.h"
 #include "ocudu/instrumentation/traces/ofh_traces.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 using namespace ocudu;
 using namespace ofh;
 
@@ -34,6 +38,13 @@ void message_transmitter_impl::transmit_frame_burst(span<span<const uint8_t>> fr
   if (frame_burst.empty()) {
     return;
   }
+
+#ifdef JBPF_ENABLED
+  for (unsigned idx = 0, end = frame_burst.size(); idx != end; ++idx) {
+    const auto frame = frame_burst[idx];
+    hook_capture_xran_packet(frame.data(), frame.size(), 0, JBPF_DL);
+  }
+#endif
 
   eth_transmitter->send(frame_burst);
 
