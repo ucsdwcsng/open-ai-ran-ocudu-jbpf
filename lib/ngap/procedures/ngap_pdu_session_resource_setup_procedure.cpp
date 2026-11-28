@@ -8,6 +8,10 @@
 #include "ocudu/ngap/ngap.h"
 #include "ocudu/ngap/ngap_message.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 using namespace ocudu;
 using namespace ocudu::ocucp;
 using namespace asn1::ngap;
@@ -40,6 +44,15 @@ void ngap_pdu_session_resource_setup_procedure::operator()(coro_context<async_ta
 
   logger.log_info("\"{}\" started...", name());
 
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_ngap_ctx_info ctx_info = {0, (uint64_t)request.ue_index,
+      (ue_ids.ran_ue_id != ran_ue_id_t::invalid), to_underlying(ue_ids.ran_ue_id),
+      (ue_ids.amf_ue_id != amf_ue_id_t::invalid), to_underlying(ue_ids.amf_ue_id)};
+    hook_ngap_procedure_started(&ctx_info, NGAP_PROCEDURE_PDU_SESSION_SETUP, 0);
+  }
+#endif
+
   // Verify PDU Session Resource Setup Request.
   verification_outcome = verify_pdu_session_resource_setup_request(request, asn1_request, logger);
 
@@ -68,6 +81,15 @@ void ngap_pdu_session_resource_setup_procedure::operator()(coro_context<async_ta
   } else {
     logger.log_warning("\"{}\" failed", name());
   }
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_ngap_ctx_info ctx_info = {0, (uint64_t)request.ue_index,
+      (ue_ids.ran_ue_id != ran_ue_id_t::invalid), to_underlying(ue_ids.ran_ue_id),
+      (ue_ids.amf_ue_id != amf_ue_id_t::invalid), to_underlying(ue_ids.amf_ue_id)};
+    hook_ngap_procedure_completed(&ctx_info, NGAP_PROCEDURE_PDU_SESSION_SETUP, response.pdu_session_res_failed_to_setup_items.empty(), 0);
+  }
+#endif
 
   CORO_RETURN();
 }

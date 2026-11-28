@@ -107,3 +107,7 @@ target_link_libraries(ocudu_cu_cp
 
 add_library(ocudu_o_cu_cp o_cu_cp_factory.cpp o_cu_cp_impl.cpp)
 target_link_libraries(ocudu_o_cu_cp PRIVATE ocudu_cu_cp)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_cu_cp jbpf)
+endif (ENABLE_JBPF)

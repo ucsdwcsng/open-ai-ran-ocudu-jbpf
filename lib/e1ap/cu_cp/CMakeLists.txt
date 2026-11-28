@@ -16,3 +16,7 @@ add_library(ocudu_e1ap_cu_cp
         ue_context/e1ap_cu_cp_ue_context.cpp)
 target_include_directories(ocudu_e1ap_cu_cp PRIVATE ..)
 target_link_libraries(ocudu_e1ap_cu_cp e1ap_asn1 ocudu_e1ap_common ocudu_cu_cp)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_e1ap_cu_cp jbpf)
+endif (ENABLE_JBPF)

@@ -13,6 +13,13 @@
 #include "procedures/e1ap_cu_up_setup_procedure.h"
 #include "ocudu/asn1/e1ap/common.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(e1_cuup_bearer_context_setup);
+DEFINE_JBPF_HOOK(e1_cuup_bearer_context_modification);
+DEFINE_JBPF_HOOK(e1_cuup_bearer_context_release);
+#endif
+
 using namespace ocudu;
 using namespace asn1::e1ap;
 using namespace ocuup;
@@ -223,6 +230,13 @@ void e1ap_cu_up_impl::handle_bearer_context_setup_request(const bearer_context_s
   if (cu_up_ue_e1ap_id == gnb_cu_up_ue_e1ap_id_t::invalid) {
     logger.log_error("Sending BearerContextSetupFailure. Cause: No CU-UP-UE-E1AP-ID available");
 
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_cuup_e1_ctx_info bearer_info = {0, 0, msg->gnb_cu_cp_ue_e1ap_id, 0};
+      hook_e1_cuup_bearer_context_setup(&bearer_info, /*success*/false);
+    }
+#endif
+
     // Send response.
     pdu_notifier->on_new_message(e1ap_msg);
     return;
@@ -237,6 +251,14 @@ void e1ap_cu_up_impl::handle_bearer_context_setup_request(const bearer_context_s
   bearer_context_setup.e1_index                          = e1ap_cfg.e1_index;
   if (!fill_e1ap_bearer_context_setup_request(bearer_context_setup, msg)) {
     logger.log_error("Sending BearerContextSetupFailure. Cause: Invalid BearerContextSetupRequest");
+
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_cuup_e1_ctx_info bearer_info = {0, 0, msg->gnb_cu_cp_ue_e1ap_id, 0};
+      hook_e1_cuup_bearer_context_setup(&bearer_info, /*success*/false);
+    }
+#endif
+
     // Send response.
     pdu_notifier->on_new_message(e1ap_msg);
     return;
@@ -247,6 +269,13 @@ void e1ap_cu_up_impl::handle_bearer_context_setup_request(const bearer_context_s
 
   if (bearer_context_setup_response_msg.ue_index == INVALID_CU_UP_UE_INDEX) {
     logger.log_error("Sending BearerContextSetupFailure. Cause: Invalid UE index");
+
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_cuup_e1_ctx_info bearer_info = {0, 0, msg->gnb_cu_cp_ue_e1ap_id, 0};
+      hook_e1_cuup_bearer_context_setup(&bearer_info, /*success*/false);
+    }
+#endif
 
     // Send response.
     pdu_notifier->on_new_message(e1ap_msg);
@@ -266,6 +295,13 @@ void e1ap_cu_up_impl::handle_bearer_context_setup_request(const bearer_context_s
     e1ap_msg.pdu.unsuccessful_outcome().value.bearer_context_setup_fail()->cause =
         cause_to_asn1(bearer_context_setup_response_msg.cause.value());
 
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_cuup_e1_ctx_info bearer_info = {0, 0, msg->gnb_cu_cp_ue_e1ap_id, 0};
+      hook_e1_cuup_bearer_context_setup(&bearer_info, /*success*/false);
+    }
+#endif
+
     // Send response.
     pdu_notifier->on_new_message(e1ap_msg);
 
@@ -281,6 +317,16 @@ void e1ap_cu_up_impl::handle_bearer_context_setup_request(const bearer_context_s
   fill_asn1_bearer_context_setup_response(
       e1ap_msg.pdu.successful_outcome().value.bearer_context_setup_resp()->sys_bearer_context_setup_resp,
       bearer_context_setup_response_msg);
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cuup_e1_ctx_info bearer_info = {0,
+                                                bearer_context_setup_response_msg.ue_index,
+                                                msg->gnb_cu_cp_ue_e1ap_id,
+                                                static_cast<uint64_t>(to_underlying(cu_up_ue_e1ap_id))};
+    hook_e1_cuup_bearer_context_setup(&bearer_info, /*success*/ true);
+  }
+#endif
 
   // Send response.
   pdu_notifier->on_new_message(e1ap_msg);
@@ -300,6 +346,14 @@ void e1ap_cu_up_impl::handle_bearer_context_modification_request(const bearer_co
 
   if (!ue_ctxt_list.contains(int_to_gnb_cu_up_ue_e1ap_id(msg->gnb_cu_up_ue_e1ap_id))) {
     logger.log_warning("Sending BearerContextModificationFailure. UE context not available");
+
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_cuup_e1_ctx_info bearer_info = {0, 0, msg->gnb_cu_cp_ue_e1ap_id, msg->gnb_cu_up_ue_e1ap_id};
+      hook_e1_cuup_bearer_context_modification(&bearer_info, /*success*/false);
+    }
+#endif
+
     pdu_notifier->on_new_message(e1ap_msg);
     return;
   }
@@ -319,6 +373,13 @@ void e1ap_cu_up_impl::handle_bearer_context_release_command(const bearer_context
     e1ap_msg.pdu.set_unsuccessful_outcome();
     e1ap_msg.pdu.unsuccessful_outcome().load_info_obj(ASN1_E1AP_ID_BEARER_CONTEXT_RELEASE);
     // TODO fill other values.
+
+#ifdef JBPF_ENABLED
+    {
+      struct jbpf_cuup_e1_ctx_info bearer_info = {0, 0, msg->gnb_cu_cp_ue_e1ap_id, msg->gnb_cu_up_ue_e1ap_id};
+      hook_e1_cuup_bearer_context_release(&bearer_info, /*success*/false);
+    }
+#endif
 
     logger.log_error("No UE context for the received gnb_cu_up_ue_e1ap_id={} available", msg->gnb_cu_up_ue_e1ap_id);
     pdu_notifier->on_new_message(e1ap_msg);

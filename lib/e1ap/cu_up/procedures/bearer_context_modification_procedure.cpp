@@ -9,6 +9,10 @@
 #include "ocudu/e1ap/common/e1ap_message.h"
 #include "ocudu/e1ap/cu_up/e1ap_cu_up_bearer_context_update.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 using namespace ocudu;
 using namespace ocudu::ocuup;
 
@@ -42,6 +46,14 @@ void bearer_context_modification_procedure::operator()(coro_context<async_task<v
   if (!fill_e1ap_bearer_context_modification_request(bearer_context_mod, request, ue_ctxt.ue_ids.ue_index)) {
     ue_ctxt.logger.log_error(
         "Sending BearerContextModificationFailure. Cause: Invalid BearerContextModificationRequest");
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cuup_e1_ctx_info bearer_info = {0, (uint64_t)ue_ctxt.ue_ids.ue_index, request->gnb_cu_cp_ue_e1ap_id, request->gnb_cu_up_ue_e1ap_id};
+    hook_e1_cuup_bearer_context_modification(&bearer_info, /*success*/false);
+  }
+#endif
+
     pdu_notifier.on_new_message(e1ap_msg);
     CORO_EARLY_RETURN();
   }
@@ -54,6 +66,14 @@ void bearer_context_modification_procedure::operator()(coro_context<async_task<v
   // Could not find UE.
   if (bearer_context_mod_response_msg.ue_index == INVALID_CU_UP_UE_INDEX) {
     ue_ctxt.logger.log_error("Sending BearerContextModificationFailure: Cause: Invalid UE index");
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cuup_e1_ctx_info bearer_info = {0, (uint64_t)ue_ctxt.ue_ids.ue_index, request->gnb_cu_cp_ue_e1ap_id, request->gnb_cu_up_ue_e1ap_id};
+    hook_e1_cuup_bearer_context_modification(&bearer_info, /*success*/false);
+  }
+#endif
+
     pdu_notifier.on_new_message(e1ap_msg);
     CORO_EARLY_RETURN();
   }
@@ -68,6 +88,14 @@ void bearer_context_modification_procedure::operator()(coro_context<async_task<v
           cause_to_asn1(e1ap_cause_radio_network_t::unspecified);
     }
     ue_ctxt.logger.log_warning("Sending BearerContextModificationFailure");
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cuup_e1_ctx_info bearer_info = {0, (uint64_t)ue_ctxt.ue_ids.ue_index, request->gnb_cu_cp_ue_e1ap_id, request->gnb_cu_up_ue_e1ap_id};
+    hook_e1_cuup_bearer_context_modification(&bearer_info, /*success*/false);
+  }
+#endif
+
     pdu_notifier.on_new_message(e1ap_msg);
     CORO_EARLY_RETURN();
   }
@@ -84,6 +112,14 @@ void bearer_context_modification_procedure::operator()(coro_context<async_task<v
       e1ap_msg.pdu.successful_outcome().value.bearer_context_mod_resp()->sys_bearer_context_mod_resp,
       bearer_context_mod_response_msg);
   ue_ctxt.logger.log_debug("Sending BearerContextModificationResponse");
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cuup_e1_ctx_info bearer_info = {0, (uint64_t)ue_ctxt.ue_ids.ue_index, request->gnb_cu_cp_ue_e1ap_id, request->gnb_cu_up_ue_e1ap_id};
+    hook_e1_cuup_bearer_context_modification(&bearer_info, /*success*/true);
+  }
+#endif
+
   pdu_notifier.on_new_message(e1ap_msg);
   CORO_RETURN();
 }

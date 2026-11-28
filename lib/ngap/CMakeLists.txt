@@ -38,3 +38,7 @@ target_link_libraries(ocudu_ngap
 	ocudu_support)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_ngap jbpf)
+endif (ENABLE_JBPF)

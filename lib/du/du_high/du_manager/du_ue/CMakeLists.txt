@@ -5,3 +5,7 @@
 
 add_library(du_ue du_bearer.cpp du_ue_adapters.cpp du_ue_bearer_manager.cpp du_ue_cond_mobility_manager.cpp du_ue_controller_impl.cpp du_ue_manager.cpp)
 target_link_libraries(du_ue ocudu_du_manager_procedures ocudu_f1u_du ocudu_gtpu)
+
+if (ENABLE_JBPF)
+    target_link_libraries(du_ue jbpf)
+endif (ENABLE_JBPF)

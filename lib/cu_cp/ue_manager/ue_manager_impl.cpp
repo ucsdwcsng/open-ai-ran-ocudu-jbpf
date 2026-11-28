@@ -6,6 +6,13 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/cu_cp/security_manager_config.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(cucp_uemgr_ue_add);
+DEFINE_JBPF_HOOK(cucp_uemgr_ue_update);
+DEFINE_JBPF_HOOK(cucp_uemgr_ue_remove);
+#endif
+
 using namespace ocudu;
 using namespace ocucp;
 
@@ -62,6 +69,15 @@ cu_cp_ue_index_t ue_manager::add_ue(cu_cp_du_index_t du_index)
 
   logger.info("ue={} du_index={}: Created new CU-CP UE", ue_index, du_index);
 
+#ifdef JBPF_ENABLED
+  {
+    // Note: In OCUDU add_ue() only carries du_index/ue_index. PLMN, PCI and RNTI are assigned later via
+    // update_ue_context()/set_plmn(), so they are reported as unset here (see cucp_uemgr_ue_update below).
+    struct jbpf_cucp_uemgr_ctx_info ctx_info = {0, (uint16_t)du_index, 0, (uint64_t)ue_index};
+    hook_cucp_uemgr_ue_add(&ctx_info, /*pci_set*/false, 0, /*rnti_set*/false, 0);
+  }
+#endif
+
   return ue_index;
 }
 
@@ -113,6 +129,13 @@ bool ue_manager::update_ue_context(cu_cp_ue_index_t                   ue_index,
     return false;
   }
 
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cucp_uemgr_ctx_info ctx_info = {0, 0, 0, (uint64_t)ue_index};
+    hook_cucp_uemgr_ue_update(&ctx_info, pci, to_underlying(rnti));
+  }
+#endif
+
   auto& ue = ues.at(ue_index);
   ue.update_du_ue(du_id, pci, rnti, pcell_index, cgi);
 
@@ -162,6 +185,13 @@ void ue_manager::remove_ue(cu_cp_ue_index_t ue_index)
   for (auto it = short_i_rnti_to_ue_index.begin(); it != short_i_rnti_to_ue_index.end();) {
     it = (it->second == ue_index) ? short_i_rnti_to_ue_index.erase(it) : std::next(it);
   }
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cucp_uemgr_ctx_info ctx_info = {0, 0, 0, (uint64_t)ue_index};
+    hook_cucp_uemgr_ue_remove(&ctx_info);
+  }
+#endif
 
   // Remove CU-CP UE from database.
   ues.erase(ue_index);

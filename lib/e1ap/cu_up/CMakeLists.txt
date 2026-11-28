@@ -16,3 +16,7 @@ add_library(ocudu_e1ap_cu_up
         )
 target_include_directories(ocudu_e1ap_cu_up PRIVATE ..)
 target_link_libraries(ocudu_e1ap_cu_up e1ap_asn1 ocudu_e1ap_common)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_e1ap_cu_up jbpf)
+endif (ENABLE_JBPF)

@@ -31,6 +31,11 @@
 #include "ocudu/support/async/async_no_op_task.h"
 #include "fmt/std.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(ngap_reset);
+#endif
+
 using namespace ocudu;
 using namespace asn1::ngap;
 using namespace ocucp;
@@ -139,6 +144,27 @@ async_task<void> ngap_impl::handle_ng_reset_message(const cu_cp_reset& msg)
       CORO_RETURN();
     });
   }
+
+#ifdef JBPF_ENABLED
+  // NOTE (OCUDU port): OCUDU moved the per-UE / interface-wide reset building into
+  // ng_reset_procedure, so the reset hook is fired here from the still-available
+  // cu_cp_reset fields (interface_reset / ues_to_reset) and ue_ctxt_list. Field
+  // ng_interface_reset was renamed to interface_reset.
+  if (msg.interface_reset) {
+    struct jbpf_ngap_ctx_info ctx_info = {0, (uint64_t)-1, false, 0, false, 0};
+    hook_ngap_reset(&ctx_info, 0);
+  } else {
+    for (const auto& ue : msg.ues_to_reset) {
+      if (ue_ctxt_list.contains(ue)) {
+        auto&                     ue_ctxt  = ue_ctxt_list[ue];
+        struct jbpf_ngap_ctx_info ctx_info = {0, (uint64_t)-1,
+          (ue_ctxt.ue_ids.ran_ue_id != ran_ue_id_t::invalid), to_underlying(ue_ctxt.ue_ids.ran_ue_id),
+          (ue_ctxt.ue_ids.amf_ue_id != amf_ue_id_t::invalid), to_underlying(ue_ctxt.ue_ids.amf_ue_id)};
+        hook_ngap_reset(&ctx_info, 0);
+      }
+    }
+  }
+#endif
 
   // Schedule NG Reset procedure.
   return launch_async<ng_reset_procedure>(context, msg, tx_pdu_notifier, ev_mng, ue_ctxt_list, logger);

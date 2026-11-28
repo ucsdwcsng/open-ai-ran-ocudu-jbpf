@@ -8,6 +8,10 @@
 #include "ocudu/e1ap/common/e1ap_message.h"
 #include "ocudu/e1ap/cu_up/e1ap_cu_up_bearer_context_update.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 using namespace ocudu;
 using namespace ocudu::ocuup;
 
@@ -55,6 +59,14 @@ void bearer_context_release_procedure::operator()(coro_context<async_task<void>>
                    bearer_context_release_cmd.ue_index,
                    cmd->gnb_cu_up_ue_e1ap_id,
                    cmd->gnb_cu_cp_ue_e1ap_id);
+
+#ifdef JBPF_ENABLED
+  {
+    struct jbpf_cuup_e1_ctx_info bearer_info = {0, (uint64_t)bearer_context_release_cmd.ue_index, cmd->gnb_cu_cp_ue_e1ap_id, cmd->gnb_cu_up_ue_e1ap_id};
+    hook_e1_cuup_bearer_context_release(&bearer_info, /*success*/true);
+  }
+#endif
+
   pdu_notifier.on_new_message(e1ap_msg);
   CORO_RETURN();
 }
