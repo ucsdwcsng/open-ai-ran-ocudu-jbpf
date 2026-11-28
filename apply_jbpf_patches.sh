@@ -97,6 +97,8 @@ apply_patch 3p/ebpf-verifier ebpf_verifier.patch
 # E3Controller and the dApp all read CLOCK_MONOTONIC, so leaving this
 # unpatched puts codelet_ts_ns in a different epoch from gnb_ts_ns:
 # gnb_to_codelet_us then comes out silently wrong rather than failing.
+# JBPF_TIME_CLOCK=realtime in the gNB's environment selects CLOCK_REALTIME again,
+# for codelets and xApps that use these stamps as epoch time (UCSD/TAMU telemetry).
 apply_patch .                jbpf_monotonic_time.patch "${OURS_DIR}"
 
 # jbpf core: jbpf_io_utils.c calls send() and recv() without <sys/socket.h>,
