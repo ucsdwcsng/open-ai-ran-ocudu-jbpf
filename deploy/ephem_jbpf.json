@@ -1,0 +1,13 @@
+{"spec":{"ephemeralContainers":[{
+  "name":"ocudujbpf",
+  "image":"ocudu-gnb-jbpf:local",
+  "imagePullPolicy":"IfNotPresent",
+  "command":["sleep","infinity"],
+  "targetContainerName":"gnb",
+  "securityContext":{"privileged":true},
+  "volumeMounts":[
+    {"name":"dshm","mountPath":"/dev/shm"},
+    {"name":"varjbpf","mountPath":"/tmp/jbpf"},
+    {"name":"jbpf-protobuf","mountPath":"/out/jbpf_protobuf"}
+  ]
+}]}}
