@@ -14,6 +14,18 @@
 #include "fmt/chrono.h"
 #include <memory>
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(mac_sched_ue_creation);
+DEFINE_JBPF_HOOK(mac_sched_ue_reconfig);
+DEFINE_JBPF_HOOK(mac_sched_ue_deletion);
+DEFINE_JBPF_HOOK(mac_sched_ue_config_applied);
+DEFINE_JBPF_HOOK(mac_sched_ul_bsr_indication);
+DEFINE_JBPF_HOOK(mac_sched_dl_mac_ce_indication);
+DEFINE_JBPF_HOOK(mac_sched_ul_phr_indication);
+DEFINE_JBPF_HOOK(mac_sched_dl_buffer_state_indication);
+#endif
+
 using namespace ocudu;
 
 cell_group_event_handler_impl::cell_group_event_handler_impl(cell_group_event_manager&  parent_,
@@ -48,6 +60,10 @@ bool cell_group_event_handler_impl::handle_ue_creation(ue_config_update_event ev
         "ue={} rnti={}: Discarding UE creation. Cause: A UE with the same index already exists", ue_index, crnti);
     return false;
   }
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_ue_creation((0), ue_index, ev.next_config().pcell_common_cfg().params.pci, (uint16_t)crnti);
+#endif
 
   // Check if this UE was created via RACH and is still tracked by the RA scheduler, so its PRACH reception slot
   // can be carried over into the UE's PCell context. A 2-step RACH successRAR completion already resolved
@@ -112,6 +128,10 @@ bool cell_group_event_handler_impl::handle_ue_reconfiguration(ue_config_update_e
   }
   auto& u = ue_db[ue_idx];
 
+#ifdef JBPF_ENABLED
+  hook_mac_sched_ue_reconfig((0), ue_idx, u.get_pcell().cfg().cell_cfg_common.params.pci, (uint16_t)u.crnti);
+#endif
+
   // Reconfigure PCell
   // Note: Carrier aggregation not yet supported.
   auto& ue_cc = u.get_cell(SERVING_PCELL_IDX);
@@ -145,6 +165,11 @@ bool cell_group_event_handler_impl::handle_ue_deletion(ue_config_delete_event ev
   }
   const auto& u     = ue_db[ue_idx];
   const auto& ue_cc = u.get_pcell();
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_ue_deletion((0), ue_idx, ue_cc.cfg().cell_cfg_common.params.pci, (uint16_t)u.crnti);
+#endif
+
   if (ue_cc.get_pcell_state().conres_st != ue_conres_state::pending_conres_crnti_ce) {
     // A UE awaiting a C-RNTI CE was not added to UCI/SRS scheduling yet (deferred until the CE is received), so
     // it must not be removed either. All other UEs (including CFRA) were added at creation.
@@ -172,6 +197,11 @@ bool cell_group_event_handler_impl::handle_ue_config_applied(du_ue_index_t ue_id
 
   // Confirm that UE applied new config.
   ue_db.ue_config_applied(ue_idx);
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_ue_config_applied(
+      0, ue_idx, ue_db[ue_idx].get_pcell().cfg().cell_cfg_common.params.pci, (uint16_t)ue_db[ue_idx].crnti);
+#endif
 
   // Notify slice scheduler only when the UE fully exits fallback (conres also done).
   if (not ue_db[ue_idx].get_pcell().is_in_fallback_mode()) {
@@ -205,6 +235,15 @@ bool cell_group_event_handler_impl::handle_ul_bsr_indication(const ul_bsr_indica
     return false;
   }
   auto& u = ue_db[bsr_ind.ue_index];
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_ul_bsr_indication(const_cast<void*>(static_cast<const void*>(&bsr_ind)),
+                                   0,
+                                   bsr_ind.ue_index,
+                                   u.get_pcell().cfg().cell_cfg_common.params.pci,
+                                   (uint16_t)bsr_ind.crnti,
+                                   sizeof(bsr_ind));
+#endif
 
   // Handle event.
   u.handle_bsr_indication(bsr_ind);
@@ -290,6 +329,15 @@ bool cell_group_event_handler_impl::handle_ul_phr_indication(const ul_phr_indica
     auto& ue_cc = u.get_cell(cell_phr.serv_cell_id);
 
     ue_cc.get_pusch_power_controller().handle_phr(cell_phr, phr_ind.slot_rx, phr_ind.rnti);
+
+#ifdef JBPF_ENABLED
+    hook_mac_sched_ul_phr_indication(const_cast<void*>(static_cast<const void*>(&phr_ind)),
+                                     0,
+                                     phr_ind.ue_index,
+                                     ue_cc.cfg().cell_cfg_common.params.pci,
+                                     (uint16_t)phr_ind.rnti,
+                                     sizeof(phr_ind));
+#endif
   }
 
   return true;
@@ -313,6 +361,16 @@ bool cell_group_event_handler_impl::handle_dl_mac_ce_indication(const dl_mac_ce_
     log_invalid_ue_index(ce.ue_index, "DL MAC CE");
     return false;
   }
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_dl_mac_ce_indication(const_cast<void*>(static_cast<const void*>(&ce)),
+                                      0,
+                                      ce.ue_index,
+                                      ue_db[ce.ue_index].get_pcell().cfg().cell_cfg_common.params.pci,
+                                      (uint16_t)ue_db[ce.ue_index].crnti,
+                                      sizeof(ce));
+#endif
+
   // Forward CE to UE instance.
   ue_db[ce.ue_index].handle_dl_mac_ce_indication(ce);
 
@@ -363,6 +421,15 @@ bool cell_group_event_handler_impl::handle_dl_buffer_state_indication(const dl_b
     return false;
   }
   ue& u = ue_db[dl_bo.ue_index];
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_dl_buffer_state_indication(const_cast<void*>(static_cast<const void*>(&dl_bo)),
+                                            0,
+                                            dl_bo.ue_index,
+                                            u.get_pcell().cfg().cell_cfg_common.params.pci,
+                                            (uint16_t)u.crnti,
+                                            sizeof(dl_bo));
+#endif
 
   // Forward DL BO update to UE.
   u.handle_dl_buffer_state_indication(dl_bo.lcid, dl_bo.bs, dl_bo.hol_toa);

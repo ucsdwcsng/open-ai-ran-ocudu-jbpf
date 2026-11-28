@@ -19,6 +19,12 @@
 #include "ocudu/support/math/math_utils.h"
 #include "ocudu/support/memory_pool/bounded_object_pool.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(mac_sched_uci_indication);
+DEFINE_JBPF_HOOK(mac_sched_srs_indication);
+#endif
+
 using namespace ocudu;
 
 /// \brief Queue of the events pending to be processed by a cell, and pools of their payloads.
@@ -704,6 +710,15 @@ void cell_event_manager::handle_srs_indication(const srs_indication& srs)
         return;
       }
 
+#ifdef JBPF_ENABLED
+      hook_mac_sched_srs_indication(const_cast<void*>(static_cast<const void*>(&*srs_ptr)),
+                                    0,
+                                    ue_cc->ue_index,
+                                    ue_cc->cfg().cell_cfg_common.params.pci,
+                                    (uint16_t)srs_ptr->rnti,
+                                    sizeof(srs_indication::srs_indication_pdu));
+#endif
+
       // Indicate the channel matrix.
       ue_cc->handle_srs_channel_matrix(srs_ptr->channel_matrix);
 
@@ -753,6 +768,15 @@ void cell_event_manager::handle_uci_pdu(slot_point uci_sl, const uci_indication:
   if (ue_cc == nullptr) {
     return;
   }
+
+#ifdef JBPF_ENABLED
+  hook_mac_sched_uci_indication(const_cast<void*>(static_cast<const void*>(&uci_pdu)),
+                                0,
+                                ue_cc->ue_index,
+                                ue_cc->cfg().cell_cfg_common.params.pci,
+                                (uint16_t)uci_pdu.crnti,
+                                sizeof(uci_pdu));
+#endif
 
   // Process the PDU and determine resulting action.
   auto action = uci_sel.handle_uci_ind_pdu(uci_sl, uci_pdu);

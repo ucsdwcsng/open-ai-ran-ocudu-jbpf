@@ -13,3 +13,7 @@ set(SOURCES
 )
 
 add_library(ue_sched OBJECT ${SOURCES})
+
+if (ENABLE_JBPF)
+    target_link_libraries(ue_sched jbpf)
+endif (ENABLE_JBPF)

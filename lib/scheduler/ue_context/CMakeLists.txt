@@ -16,3 +16,7 @@ set(SOURCES
 
 add_library(sched_ue_context STATIC ${SOURCES})
 target_link_libraries(sched_ue_context ocudu_ran sched_support sched_cell)
+
+if (ENABLE_JBPF)
+    target_link_libraries(sched_ue_context jbpf)
+endif (ENABLE_JBPF)

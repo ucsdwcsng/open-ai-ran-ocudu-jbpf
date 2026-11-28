@@ -10,6 +10,11 @@
 #include "ocudu/ran/sch/tbs_calculator.h"
 #include "ocudu/scheduler/scheduler_feedback_handler.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+DEFINE_JBPF_HOOK(mac_sched_crc_indication);
+#endif
+
 using namespace ocudu;
 
 /// The default number of HARQ processes to be used on the PDSCH of a serving cell. See TS 38.331, \c
@@ -127,6 +132,20 @@ ue_cell::handle_crc_pdu(slot_point pusch_slot, const ul_crc_pdu_indication& crc_
 {
   // Find UL HARQ with matching PUSCH slot.
   std::optional<ul_harq_process_handle> h_ul = harqs.find_ul_harq_waiting_ack(pusch_slot);
+
+#ifdef JBPF_ENABLED
+  // h_ul may hold no HARQ process (e.g. a CRC for a HARQ that already timed out): report zero retxs then.
+  hook_mac_sched_crc_indication(const_cast<void*>(static_cast<const void*>(&crc_pdu)),
+                                0,
+                                ue_index,
+                                cell_cfg.params.pci,
+                                (uint16_t)crc_pdu.rnti,
+                                h_ul.has_value() and h_ul->id() == crc_pdu.harq_id and h_ul->is_waiting_ack(),
+                                h_ul.has_value() ? h_ul->nof_retxs() : 0U,
+                                h_ul.has_value() ? h_ul->max_nof_retxs() : 0U,
+                                sizeof(ul_crc_pdu_indication));
+#endif
+
   if (not h_ul.has_value() or h_ul->id() != crc_pdu.harq_id) {
     if (crc_pdu.harq_id == to_harq_id(0) and get_pcell_state().conres_st == ue_conres_state::pending_cfra) {
       // CFRA UE: the UL HARQ is managed by the RA scheduler; state transition is handled by the event manager.
