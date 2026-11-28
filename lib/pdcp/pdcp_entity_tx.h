@@ -22,6 +22,10 @@
 #include "ocudu/security/security_engine.h"
 #include "ocudu/support/timers.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 namespace ocudu {
 
 /// PDCP TX state variables,
@@ -259,6 +263,10 @@ public:
   enum class early_drop_reason { zero_dbs, full_rlc_queue, full_window, no_drop };
 
 private:
+#ifdef JBPF_ENABLED
+  /// CU UE index cached for jbpf context building (assigned in the constructor body).
+  uint32_t jbpf_ue_index = 0;
+#endif
   pdcp_bearer_logger              logger;
   const pdcp_tx_config            cfg;
   bool                            stopped         = false;

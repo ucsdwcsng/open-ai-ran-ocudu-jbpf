@@ -7,3 +7,7 @@ set(SOURCES pdcp_factory.cpp pdcp_entity_tx.cpp pdcp_entity_rx.cpp pdcp_tx_windo
 
 add_library(ocudu_pdcp STATIC ${SOURCES})
 target_link_libraries(ocudu_pdcp ocudu_rohc ocudu_security ocudu_instrumentation ocudu_support)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_pdcp jbpf)
+endif (ENABLE_JBPF)

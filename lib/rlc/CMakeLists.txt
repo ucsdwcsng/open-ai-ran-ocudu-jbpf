@@ -18,3 +18,7 @@ set(SOURCES
 
 add_library(ocudu_rlc STATIC ${SOURCES})
 target_link_libraries(ocudu_rlc ocudu_instrumentation ocudu_support ocudu_pcap)
+
+if (ENABLE_JBPF)
+    target_link_libraries(ocudu_rlc jbpf)
+endif (ENABLE_JBPF)

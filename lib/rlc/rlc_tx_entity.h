@@ -36,6 +36,10 @@ protected:
     logger("RLC", {gnb_du_id, ue_index, rb_id_, "DL"}),
     metrics_high(metrics_coll_.get_metrics_period().count()),
     metrics_low(metrics_coll_.get_metrics_period().count()),
+#ifdef JBPF_ENABLED
+    jbpf_gnb_du_id(gnb_du_id),
+    jbpf_ue_index(ue_index),
+#endif
     rb_id(rb_id_),
     upper_dn(upper_dn_),
     upper_cn(upper_cn_),
@@ -68,6 +72,10 @@ protected:
   rlc_bearer_logger                    logger;
   rlc_tx_metrics_high_container        metrics_high;
   rlc_tx_metrics_low_container         metrics_low;
+#ifdef JBPF_ENABLED
+  gnb_du_id_t                          jbpf_gnb_du_id;
+  du_ue_index_t                        jbpf_ue_index;
+#endif
   rb_id_t                              rb_id;
   rlc_tx_upper_layer_data_notifier&    upper_dn;
   rlc_tx_upper_layer_control_notifier& upper_cn;

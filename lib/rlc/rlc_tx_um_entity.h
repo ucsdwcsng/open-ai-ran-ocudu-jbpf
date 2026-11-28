@@ -9,6 +9,10 @@
 #include "ocudu/support/executors/task_executor.h"
 #include "fmt/base.h"
 
+#ifdef JBPF_ENABLED
+#include "jbpf_srsran_hooks.h"
+#endif
+
 namespace ocudu {
 
 ///
@@ -78,6 +82,25 @@ public:
                    task_executor&                       pcell_executor_,
                    task_executor&                       ue_executor_,
                    timer_manager&                       timers);
+
+#ifdef JBPF_ENABLED
+  ~rlc_tx_um_entity() override {
+    struct jbpf_rlc_ctx_info jbpf_ctx = {0};
+    jbpf_ctx.ctx_id = 0;
+    jbpf_ctx.gnb_du_id = (uint64_t)jbpf_gnb_du_id;
+    jbpf_ctx.du_ue_index = jbpf_ue_index;
+    jbpf_ctx.is_srb = rb_id.is_srb();
+    jbpf_ctx.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id())
+                                    : to_underlying(rb_id.get_drb_id());
+    jbpf_ctx.direction = JBPF_DL;
+    jbpf_ctx.rlc_mode = JBPF_RLC_MODE_UM;
+    jbpf_ctx.u.um_tx.sdu_queue_info = {
+        true,
+        0,
+        0};
+    hook_rlc_dl_deletion(&jbpf_ctx);
+  }
+#endif
 
   void stop() final
   {
