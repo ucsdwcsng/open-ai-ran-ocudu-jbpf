@@ -6,6 +6,7 @@
 
 #include "../policy/scheduler_policy.h"
 #include "../slicing/ran_slice_candidate.h"
+#include "edgeric_rt.h"
 #include "ue_cell_grid_allocator.h"
 
 namespace ocudu {
@@ -39,6 +40,25 @@ public:
 
   /// Schedule UL grants for a given slice candidate.
   void ul_sched(ul_ran_slice_candidate slice, scheduler_policy& ul_policy);
+
+  /// EdgeRIC-RT: replaces the action of the current slot. Call after slot_indication(); used by tests, since in the
+  /// gNB the action comes from the mac_sched_slot_ctrl codelet.
+  void set_rt_action(const edgeric_rt::slot_action& act) { rt_act = act; }
+
+  /// EdgeRIC-RT: RANtime of the current slot (counts every slot, including skipped ones).
+  uint32_t rt_ran_tti() const { return rt_tti; }
+
+  /// EdgeRIC-RT outcome of one UE on the EdgeRIC path of the current slot.
+  struct rt_ue_outcome {
+    du_ue_index_t ue_index;
+    uint32_t      weight;
+    uint32_t      quota;
+    uint32_t      got;
+    uint32_t      flags;
+  };
+
+  /// EdgeRIC-RT: per-UE outcome of the current slot (empty unless the EdgeRIC path ran).
+  span<const rt_ue_outcome> rt_outcome() const { return rt_out; }
 
 private:
   /// Context for a given slice scheduling.
@@ -95,6 +115,24 @@ private:
                                         scheduler_policy&       ul_policy,
                                         unsigned                max_ue_grants_to_alloc);
 
+  /// EdgeRIC-RT DL newTx path: splits the slot's RBs among the UEs of the applied action in proportion to their
+  /// weights, instead of the policy priorities.
+  unsigned schedule_dl_newtx_edgeric(dl_ran_slice_candidate& slice,
+                                     scheduler_policy&       dl_policy,
+                                     unsigned                max_ue_grants_to_alloc);
+
+  /// Derives VRBs/CRBs for a pending DL newTx grant capped at \c max_grant_size RBs and commits it to the grid.
+  /// Returns the number of RBs allocated, or nullopt if no VRBs could be found (the grant is then left empty).
+  std::optional<unsigned> commit_dl_newtx_grant(dl_ran_slice_candidate&                         slice,
+                                                ue_cell_grid_allocator::dl_newtx_grant_builder& grant_builder,
+                                                unsigned                                        max_grant_size);
+
+  /// EdgeRIC-RT: runs the mac_sched_slot_ctrl hook and stores the action of this slot.
+  void rt_run_ctrl_hook();
+
+  /// EdgeRIC-RT: fills and emits the per-slot report through the mac_sched_slot_report hook.
+  void rt_publish_report();
+
   unsigned max_pdschs_to_alloc(const dl_ran_slice_candidate& slice) const;
 
   unsigned max_puschs_to_alloc(const ul_ran_slice_candidate& slice) const;
@@ -142,6 +180,28 @@ private:
   // Grants being built for the current slice.
   std::vector<ue_cell_grid_allocator::dl_newtx_grant_builder> pending_dl_newtxs;
   std::vector<ue_cell_grid_allocator::ul_newtx_grant_builder> pending_ul_newtxs;
+
+  // EdgeRIC-RT state of the current slot.
+  /// RANtime: advanced by the number of slots elapsed, so skipped slots count.
+  uint32_t   rt_tti = 0;
+  slot_point rt_last_sl;
+#ifdef JBPF_ENABLED
+  /// CLOCK_MONOTONIC at slot start, in ns (0 when no EdgeRIC-RT codelet is loaded).
+  uint64_t rt_t_slot_ns = 0;
+#endif
+  /// Action applied to this slot.
+  edgeric_rt::slot_action rt_act;
+  /// Whether the EdgeRIC path already ran in this slot.
+  bool rt_dl_done = false;
+  /// RBs available to DL newTx in this slot (R_total), and UEs weighted / selected on the EdgeRIC path.
+  unsigned rt_rbs_avail  = 0;
+  unsigned rt_n_weighted = 0;
+  unsigned rt_n_sel      = 0;
+#ifdef JBPF_ENABLED
+  /// Cumulative codelet counters, as last reported by the control codelet.
+  std::array<uint32_t, 6> rt_counters = {};
+#endif
+  static_vector<rt_ue_outcome, edgeric_rt::max_ues> rt_out;
 };
 
 } // namespace ocudu

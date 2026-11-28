@@ -12,3 +12,7 @@ target_link_libraries(scheduler_policy_test
         gtest
         ocudu_gtest_main)
 gtest_discover_tests(scheduler_policy_test)
+if (ENABLE_JBPF)
+    # The scheduler's jbpf hooks (incl. EdgeRIC-RT) need the jbpf runtime at link time.
+    target_link_libraries(scheduler_policy_test jbpf)
+endif (ENABLE_JBPF)

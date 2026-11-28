@@ -88,6 +88,9 @@ protected:
     uci_alloc.slot_indication(next_slot);
     ues.slot_indication(next_slot);
     intra_slice_sched.slot_indication(next_slot);
+    if (rt_action.has_value()) {
+      intra_slice_sched.set_rt_action(*rt_action);
+    }
     slice_sched.slot_indication(next_slot, res_grid);
 
     if (cell_cfg.is_dl_enabled(next_slot)) {
@@ -204,6 +207,9 @@ protected:
   intra_slice_scheduler intra_slice_sched;
 
   slot_point next_slot{0, test_rng::uniform_int<unsigned>(0, 10239)};
+
+  /// EdgeRIC-RT action applied to every slot run, as if the mac_sched_slot_ctrl codelet returned it.
+  std::optional<edgeric_rt::slot_action> rt_action;
 };
 
 class scheduler_policy_css_test : public base_scheduler_policy_test,
@@ -807,3 +813,154 @@ INSTANTIATE_TEST_SUITE_P(scheduler_policy,
                          scheduler_policy_alloc_bounds_test,
                          testing::Values(policy_scheduler_type::time_rr, policy_scheduler_type::time_qos));
 INSTANTIATE_TEST_SUITE_P(scheduler_policy, scheduler_pf_qos_test, testing::Values(128000, 256000));
+
+// ---- EdgeRIC-RT: weight-proportional DL scheduling on the TTI the action targets ----
+
+TEST(edgeric_rt_apportion_test, quotas_sum_to_total_and_follow_weights)
+{
+  std::array<uint64_t, 2> w2{3, 1};
+  std::array<unsigned, 2> q2{};
+  edgeric_rt::lr_apportion(w2, 51, q2);
+  ASSERT_EQ(q2[0], 38);
+  ASSERT_EQ(q2[1], 13);
+
+  // Ties in the remainder go to the lower position.
+  std::array<uint64_t, 3> w3{1, 1, 1};
+  std::array<unsigned, 3> q3{};
+  edgeric_rt::lr_apportion(w3, 10, q3);
+  ASSERT_EQ(q3[0], 4);
+  ASSERT_EQ(q3[1], 3);
+  ASSERT_EQ(q3[2], 3);
+
+  // A zero weight gets nothing, even with units left over.
+  std::array<uint64_t, 3> wz{0, 5, 1};
+  std::array<unsigned, 3> qz{};
+  edgeric_rt::lr_apportion(wz, 7, qz);
+  ASSERT_EQ(qz[0], 0);
+  ASSERT_EQ(qz[1] + qz[2], 7);
+
+  // All-zero weights or no units: all zero.
+  std::array<uint64_t, 2> w0{0, 0};
+  std::array<unsigned, 2> q0{9, 9};
+  edgeric_rt::lr_apportion(w0, 51, q0);
+  ASSERT_EQ(q0[0] + q0[1], 0);
+
+  // Tiny weights round to zero.
+  std::array<uint64_t, 2> wt{1, 1000000};
+  std::array<unsigned, 2> qt{};
+  edgeric_rt::lr_apportion(wt, 51, qt);
+  ASSERT_EQ(qt[0], 0);
+  ASSERT_EQ(qt[1], 51);
+}
+
+class scheduler_edgeric_rt_test : public scheduler_policy_test
+{
+protected:
+  /// Two UEs with a DRB on LCID 4, CQI 15, and the given DL backlogs.
+  void add_two_ues(unsigned bytes1, unsigned bytes2)
+  {
+    const lcid_t lcid = uint_to_lcid(4);
+    add_ue(make_ue_create_req(to_du_ue_index(0), to_rnti(0x4601), {lcid}, uint_to_lcg_id(0)));
+    add_ue(make_ue_create_req(to_du_ue_index(1), to_rnti(0x4602), {lcid}, uint_to_lcg_id(0)));
+    for (du_ue_index_t idx : {to_du_ue_index(0), to_du_ue_index(1)}) {
+      ues[idx].get_pcell().handle_csi_report(csi_report_data{.first_tb_wideband_cqi = cqi_value{15U}, .valid = true});
+    }
+    push_dl_bs(to_du_ue_index(0), lcid, bytes1);
+    push_dl_bs(to_du_ue_index(1), lcid, bytes2);
+  }
+
+  static edgeric_rt::slot_action make_action(std::initializer_list<std::pair<unsigned, uint32_t>> weights,
+                                             uint32_t                                             flags)
+  {
+    edgeric_rt::slot_action act;
+    act.status = edgeric_rt::slot_status::hit;
+    act.flags  = flags | edgeric_rt::flag_greedy_pdcch;
+    for (const auto& [ue_idx, w] : weights) {
+      act.ues.push_back(edgeric_rt::ue_weight{to_du_ue_index(ue_idx), w});
+    }
+    return act;
+  }
+
+  /// RBs granted to each of the two UEs in the last slot run.
+  std::array<unsigned, 2> granted_rbs() const
+  {
+    std::array<unsigned, 2> rbs{};
+    for (const dl_msg_alloc& g : res_grid[0].result.dl.ue_grants) {
+      rbs[static_cast<unsigned>(g.context.ue_index)] += g.pdsch_cfg.rbs.type1().length();
+    }
+    return rbs;
+  }
+
+  const intra_slice_scheduler::rt_ue_outcome* outcome(unsigned ue_idx) const
+  {
+    for (const auto& o : intra_slice_sched.rt_outcome()) {
+      if (o.ue_index == to_du_ue_index(ue_idx)) {
+        return &o;
+      }
+    }
+    return nullptr;
+  }
+};
+
+TEST_P(scheduler_edgeric_rt_test, action_splits_the_slot_rbs_in_proportion_to_the_weights)
+{
+  add_two_ues(10000000, 10000000);
+  rt_action = make_action({{0, 3}, {1, 1}}, 0);
+
+  run_slot();
+
+  // Both full-buffer UEs share the same slot, 3:1, instead of the stock one-UE-per-slot allocation.
+  ASSERT_EQ(res_grid[0].result.dl.ue_grants.size(), 2);
+  const auto rbs = granted_rbs();
+  const auto* o0  = outcome(0);
+  const auto* o1  = outcome(1);
+  ASSERT_NE(o0, nullptr);
+  ASSERT_NE(o1, nullptr);
+  ASSERT_EQ(rbs[0], o0->quota);
+  ASSERT_EQ(rbs[1], o1->quota);
+  ASSERT_GE(o0->quota + 1, 3 * o1->quota);
+  ASSERT_LE(o0->quota, 3 * o1->quota + 3);
+}
+
+TEST_P(scheduler_edgeric_rt_test, ue_without_weight_is_not_scheduled_in_the_slot)
+{
+  add_two_ues(10000000, 10000000);
+  rt_action = make_action({{1, 1}}, 0);
+
+  run_slot();
+
+  const auto rbs = granted_rbs();
+  ASSERT_EQ(rbs[0], 0);
+  ASSERT_GT(rbs[1], 0);
+}
+
+TEST_P(scheduler_edgeric_rt_test, strict_leaves_an_unused_share_idle_and_work_conserving_reuses_it)
+{
+  // UE 1 has a few bytes only: equal weights give it half of the RBs, which it cannot use.
+  add_two_ues(10000000, 100);
+  rt_action = make_action({{0, 1}, {1, 1}}, 0);
+  run_slot();
+  const unsigned strict_rbs = granted_rbs()[0];
+  ASSERT_NE(outcome(0), nullptr);
+  ASSERT_EQ(strict_rbs, outcome(0)->quota);
+
+  rt_action = make_action({{0, 1}, {1, 1}}, edgeric_rt::flag_work_conserving);
+  push_dl_bs(to_du_ue_index(1), uint_to_lcid(4), 100);
+  run_slot();
+  const unsigned wc_rbs = granted_rbs()[0];
+  ASSERT_GT(wc_rbs, strict_rbs);
+}
+
+TEST_P(scheduler_edgeric_rt_test, slot_without_action_runs_the_stock_policy)
+{
+  add_two_ues(10000000, 10000000);
+
+  run_slot();
+
+  ASSERT_TRUE(intra_slice_sched.rt_outcome().empty());
+  ASSERT_FALSE(res_grid[0].result.dl.ue_grants.empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(scheduler_policy,
+                         scheduler_edgeric_rt_test,
+                         testing::Values(policy_scheduler_type::time_rr, policy_scheduler_type::time_qos));
