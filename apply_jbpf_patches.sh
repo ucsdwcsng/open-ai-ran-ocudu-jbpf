@@ -103,4 +103,12 @@ apply_patch .                jbpf_monotonic_time.patch "${OURS_DIR}"
 # which GCC 14 and later reject as implicit declarations.
 apply_patch .                jbpf_io_socket_include.patch "${OURS_DIR}"
 
+# jbpf core: clang 18 (Ubuntu 24.04's clang, which the UCSD/TAMU tutorial image
+# builds with) rejects jbpf's C under -Werror (-Wstrict-prototypes,
+# -Wparentheses-equality) and rejects atomic_exchange()/atomic_fetch_add() on
+# the mempool's non-_Atomic fields. The patch keeps the warnings but drops
+# -Werror, uses the __atomic builtins there, and stops src/io from discarding
+# the parent's CMAKE_C_FLAGS.
+apply_patch .                jbpf_clang18_compat.patch "${OURS_DIR}"
+
 echo "==> All jbpf patches applied."

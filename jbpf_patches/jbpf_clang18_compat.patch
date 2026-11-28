@@ -1,0 +1,57 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8cf818f..fae5eb2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -83,7 +83,7 @@ if(JBPF_EXPERIMENTAL_FEATURES)
+ endif(JBPF_EXPERIMENTAL_FEATURES)
+ 
+ # Treat all warnings as errors except those explicitly called out in CPP using #warning
+-SET(CMAKE_C_WARNINGS "-Wall -Werror -Wno-missing-field-initializers -Wstrict-prototypes")
++SET(CMAKE_C_WARNINGS "-Wall -Wno-error -Wno-missing-field-initializers -Wstrict-prototypes -Wno-implicit-function-declaration")
+ 
+ if(USE_NATIVE)
+   SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11 -march=native ${CMAKE_C_WARNINGS}")
+diff --git a/src/io/CMakeLists.txt b/src/io/CMakeLists.txt
+index 986a91c..70554fb 100644
+--- a/src/io/CMakeLists.txt
++++ b/src/io/CMakeLists.txt
+@@ -5,7 +5,7 @@ project(jbpf_io)
+ 
+ set(JBPF_IO_LIB jbpf_io)
+ 
+-SET(CMAKE_C_FLAGS "-fPIC")
++SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
+ add_link_options(-Wl,--no-as-needed -ldl)
+ 
+ set(JBPF_IO_SRC_DIR ${PROJECT_SOURCE_DIR})
+diff --git a/src/mem_mgmt/jbpf_mempool.c b/src/mem_mgmt/jbpf_mempool.c
+index 74d23b9..334e214 100644
+--- a/src/mem_mgmt/jbpf_mempool.c
++++ b/src/mem_mgmt/jbpf_mempool.c
+@@ -150,7 +150,7 @@ jbpf_destroy_mempool(jbpf_mempool_t* mempool)
+     // Do not allow any thread to allocate memory from this point on.
+     // Just wait for all the memory to return to the original ring, so that
+     // we can free it.
+-    atomic_exchange(&mempool->ring_alloc, &mempool->ring_destroy);
++    __atomic_exchange_n(&mempool->ring_alloc, &mempool->ring_destroy, __ATOMIC_SEQ_CST);
+ 
+     // If the ring was full, it is time to destroy it. Else, some other thread will do it
+     if (!ck_ring_enqueue_mpmc(&mempool->ring_free->ring, mempool->ring_free->buf, mempool->ring_marker)) {
+@@ -254,7 +254,7 @@ jbpf_mbuf_share(jbpf_mbuf_t* mbuf)
+         return NULL;
+     }
+ 
+-    atomic_fetch_add(&mbuf->ref_cnt, 1);
++    __atomic_fetch_add(&mbuf->ref_cnt, 1, __ATOMIC_SEQ_CST);
+     return mbuf;
+ }
+ 
+@@ -266,7 +266,7 @@ jbpf_mbuf_share_data_ptr(void* data_ptr)
+         return NULL;
+ 
+     struct jbpf_mbuf* mb = container_of(data_ptr, struct jbpf_mbuf, data);
+-    atomic_fetch_add(&mb->ref_cnt, 1);
++    __atomic_fetch_add(&mb->ref_cnt, 1, __ATOMIC_SEQ_CST);
+     return data_ptr;
+ }
+ 

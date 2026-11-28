@@ -199,6 +199,13 @@ if (ENABLE_JBPF)
     # ck_epoch_begin() runs. Without this, a hook fire from an unregistered
     # thread segfaults the moment a codelet is attached.
     add_definitions(-DJBPF_AUTOREGISTER_THREAD)
+    # jbpf's C headers (jbpf_utils.h, the DECLARE_JBPF_*_HOOK macros) trip clang's pedantic warnings in OCUDU's C++
+    # TUs, which OCUDU builds with -Werror. GCC does not emit them.
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(-Wno-error=gnu-inline-cpp-without-extern -Wno-error=extra-semi
+                            -Wno-error=c++98-compat-extra-semi -Wno-error=gnu-zero-variadic-macro-arguments
+                            -Wno-error=pedantic -Wno-error=old-style-cast)
+    endif ()
 
     include_directories(${JBPF_LIB_HEADER_FILES})
     include_directories(${JBPF_IO_HEADER_FILES})
