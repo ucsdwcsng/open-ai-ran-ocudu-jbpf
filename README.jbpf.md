@@ -4,7 +4,7 @@ This is the gNB of the [open-ai-ran tutorial](https://github.com/ucsdwcsng/open-
 [ocudu-e3](https://github.com/wineslab/ocudu-e3) (Northeastern's ocudu-janus: OCUDU 26.10 with jbpf and the E3 hooks),
 plus three things:
 
-- the UCSD/TAMU hooks and the EdgeRIC-RT slot mailbox, on branch `ucsd/edgeric-rt-mailbox`;
+- the UCSD/TAMU hooks and the EdgeRIC-RT slot mailbox: branch `ucsd/hooks-on-e3`, our pull request to ocudu-e3;
 - ZMQ `ipc://` sockets for the radio, which the tutorial's broker uses;
 - this tutorial glue: `build.sh`, `docker/jbpf.Dockerfile`, `deploy/`.
 
