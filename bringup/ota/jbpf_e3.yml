@@ -1,0 +1,14 @@
+# jbpf section for the E3Controller (IPC primary 'e3_controller', run path /dev/shm), from README_JBPF.md
+# section 4. The values must match the controller's jbpf.ipc_name, jbpf.run_path and jbpf.mem_size_bytes:
+#   gnb -c gnb_ota_tdd_n41_20mhz.yml -c ru_x410.yml -c jbpf_e3.yml
+# Start the E3Controller before the gNB: the IPC primary must be running when the gNB attaches.
+# Leave JBPF_TIME_CLOCK unset: the E3 latency stamps need jbpf_time_get_ns() on CLOCK_MONOTONIC.
+
+jbpf:
+  jbpf_enable_ipc: 1
+  jbpf_ipc_mem_name: "e3_controller"
+  jbpf_run_path: "/dev/shm"
+  jbpf_namespace: "jbpf"
+  jbpf_io_mem_size_mb: 1024
+  jbpf_enable_lcm_ipc: 1
+  jbpf_lcm_ipc_name: "jbpf_lcm_ipc"

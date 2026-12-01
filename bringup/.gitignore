@@ -1,0 +1,7 @@
+# Codelet build outputs (bringup/build_codelets.sh)
+edgeric/codelets/edgeric_rt/*.o
+edgeric/codelets/edgeric_rt/*.pb
+edgeric/codelets/edgeric_rt/*.pb.h
+edgeric/codelets/edgeric_rt/*.so
+edgeric/codelets/edgeric_rt/rt_report.py
+__pycache__/

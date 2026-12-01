@@ -1,0 +1,23 @@
+# jbpf section for a jrtc controller (IPC primary 'jrt_controller', run path /tmp).
+# Moved out of gnb_ota_tdd_n41_20mhz.yml unchanged, so the cell file works with either controller:
+#   gnb -c gnb_ota_tdd_n41_20mhz.yml -c ru_x410.yml -c jbpf_jrtc.yml
+# The jrtc telemetry codelets and xApps read jbpf_time_get_ns() as wall-clock time: start the gNB with
+# JBPF_TIME_CLOCK=realtime in its environment.
+
+jbpf:
+  jbpf_run_path: "/tmp"
+  jbpf_namespace: "jbpf"
+  jbpf_enable_ipc: 1
+  jbpf_standalone_io_out_ip: "127.0.0.1"
+  jbpf_standalone_io_out_port: 20788
+  jbpf_standalone_io_in_port: 30400
+  jbpf_io_mem_size_mb: 1024
+  jbpf_ipc_mem_name: "jrt_controller"
+  jbpf_enable_lcm_ipc: 1
+  jbpf_lcm_ipc_name: "jbpf_lcm_ipc"
+  jbpf_agent_cpu: 0
+  jbpf_agent_policy: 0
+  jbpf_agent_priority: 0
+  jbpf_maint_cpu: 0
+  jbpf_maint_policy: 0
+  jbpf_maint_priority: 0

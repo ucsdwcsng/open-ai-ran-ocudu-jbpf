@@ -1,0 +1,84 @@
+# OCUDU (jbpf) gNB over the air for COTS UEs, band n41, 20 MHz TDD, PLMN 314370 -- k3d.
+# gnb_ota_tdd_n78_20mhz.yml with the cell moved to n41 (the band and ARFCN of the srsRAN B210 example
+# gnb_b210_20MHz_apal_n41.yml) and the demo's PLMN; core, jbpf, metrics and TDD pattern are unchanged:
+#
+#   gnb -c gnb_ota_tdd_n41_20mhz.yml -c ru_x410.yml -c jbpf_jrtc.yml | jbpf_e3.yml
+#
+# In this repository the jbpf: section lives in jbpf_jrtc.yml / jbpf_e3.yml (one per controller); the rest of
+# this file is the edgeric-ocudu-jbpf original. The AMF address and the N3 bind address below are the k3d
+# testbed's: change them when the core is somewhere else.
+#
+# scripts/setup_ota.sh --cell ota/gnb_ota_tdd_n41_20mhz.yml [--deep-queue] does this (the PLMN is read from
+# this file). The dashboard's gNB configs carry it as saved:n41-314370 and saved:n41-314370-dq.
+#   - n41, NR-ARFCN 503004 = 2515.02 MHz; the 20 MHz carrier spans 2505.0-2525.0 MHz
+#   - 7 DL : 3 UL, TAC 1, PCI 1, as the n78 cell
+#   - PLMN 314370 (MCC 314, 3-digit MNC 370): the core must serve it (open5gs/values-5g.yaml), and the SIMs'
+#     IMSIs must start with it (a 3-digit-MNC SIM needs EF_AD MNC length 3)
+#
+# 2515.02 MHz is licensed spectrum (in the US: the 2.5 GHz EBS/BRS band). Transmit over the air only under a
+# licence (e.g. an FCC experimental licence) or inside a shielded box; otherwise cable the SDR to the UE through
+# attenuators.
+
+cu_cp:
+  amf:
+    addr: open5gs-amf-ngap.open5gs.svc.cluster.local
+    port: 38412
+    bind_addr: 0.0.0.0
+    supported_tracking_areas:
+      - tac: 1
+        plmn_list:
+          - plmn: "314370"
+            tai_slice_support_list:
+              - sst: 1
+  max_nof_ues: 64
+  inactivity_timer: 7200             # keep an idle phone connected (and its telemetry identity) for 2 h
+  request_pdu_session_timeout: 30
+
+cu_up:
+  ngu:
+    socket:
+      - bind_addr: 10.42.0.92        # N3: the gNB pod IP; setup_ota.sh rewrites it at start-up
+
+cell_cfg:
+  dl_arfcn: 503004                   # 2515.02 MHz
+  band: 41
+  channel_bandwidth_MHz: 20
+  common_scs: 30
+  plmn: "314370"                     # must be the SIMs' home PLMN (IMSI 314370...)
+  tac: 1
+  pci: 1
+  nof_antennas_dl: 1                 # 2 (and nof_antennas_ul: 2 on a B210) for 2x2 MIMO on a 2-channel SDR
+  nof_antennas_ul: 1
+  tdd_ul_dl_cfg:                     # 7 DL : 3 UL, as the n78 cell
+    dl_ul_tx_period: 10              # 10 slots @ 30 kHz SCS = 5 ms period
+    nof_dl_slots: 7                  # 7 full DL slots (slots 0-6)
+    nof_dl_symbols: 0                # special slot (slot 7) starts with the guard period
+    nof_ul_slots: 2                  # 2 full UL slots (slots 8-9)
+    nof_ul_symbols: 10               # + 10 UL symbols in the special slot (4 symbols guard)
+
+log:
+  filename: /tmp/gnb.log
+  all_level: warning
+
+pcap:
+  mac_enable: false
+  mac_filename: /tmp/gnb_ota_mac.pcap
+  ngap_enable: false
+  ngap_filename: /tmp/gnb_ota_ngap.pcap
+
+remote_control:
+  enabled: true
+  bind_addr: 127.0.0.1
+  port: 55555
+
+metrics:
+  enable_json: true
+  autostart_stdout_metrics: true
+  layers:
+    enable_sched: true
+    enable_mac: true
+    enable_rlc: true
+    enable_pdcp: true
+    enable_ngap: true
+    enable_ru: true                  # "Late: N; Underflow: N; Overflow: N;" on stdout when the SDR misses real time
+

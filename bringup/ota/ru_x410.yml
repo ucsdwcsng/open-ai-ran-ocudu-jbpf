@@ -1,0 +1,25 @@
+# USRP X410 over 10 GbE -- the radio of this bench (jotunn) for gnb_ota_tdd_n41_20mhz.yml:
+#   gnb -c gnb_ota_tdd_n41_20mhz.yml -c ru_x410.yml -c jbpf_jrtc.yml | jbpf_e3.yml
+#
+# The doota daemon also uses this X410. Release it first (doota close sdr) and give it back afterwards
+# (doota open sdr).
+#
+# Wiring (doota show facts): the sub-6 antennas are on daughterboard 1 (TX/RX0 and RX1). Daughterboard 0 goes
+# to the PAAM's IF ports, so the subdevice specs below select B:0. The gNB transmits and receives on TX/RX0
+# (same-port TDD), which is the driver's choice when the TX antenna can also receive.
+#
+# Not run yet: the subdevice spec, the master clock rate on the UC_200 FPGA image and the gains below are
+# untested on this device.
+
+ru_sdr:
+  device_driver: uhd
+  # master_clock_rate 245.76 MHz = 8 x 30.72 MS/s; it is also the driver's default for the X410. The X410 has
+  # no integer ratio to the B210's 23.04 MS/s. The host NIC to the X410 runs MTU 9000.
+  device_args: type=x4xx,addr=192.168.20.2,mgmt_addr=192.168.100.18,master_clock_rate=245.76e6,tx_subdev_spec=B:0,rx_subdev_spec=B:0,send_frame_size=8000,recv_frame_size=8000
+  srate: 30.72
+  # Analog gains in dB (ZBX: 0-60 both ways). Starting values; raise tx_gain until the UE reports a good RSRP.
+  tx_gain: 35
+  rx_gain: 30
+  # The bench's GPSDO feeds 10 MHz to REF IN; there is no PPS.
+  clock: external
+  sync: internal
