@@ -63,7 +63,9 @@ case "${1:-}" in
   start)
     CORE_CFG=core_docker.yml
     if [[ "${2:-}" == --no-core ]]; then CORE_CFG=no_core.yml; else start_core; fi
-    alive e3c || { nohup "$E3C/out/bin/e3_controller" --config "$REPO/bringup/e3/e3_controller.yml" \
+    # The controller's configuration takes absolute paths: fill in this checkout's.
+    sed -e "s|@REPO@|$REPO|g" -e "s|@E3C@|$E3C|g" "$REPO/bringup/e3/e3_controller.yml" >"$RUN/e3_controller.yml"
+    alive e3c || { nohup "$E3C/out/bin/e3_controller" --config "$RUN/e3_controller.yml" \
                      >"$RUN/e3c.log" 2>&1 & echo $! >"$RUN/e3c.pid"; sleep 2; }
     alive e3c || { echo "E3Controller did not start: $RUN/e3c.log"; exit 1; }
     if ! alive gnb; then

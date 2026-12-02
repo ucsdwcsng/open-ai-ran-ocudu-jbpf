@@ -1,5 +1,6 @@
 # E3Controller for the n41 20 MHz cell of bringup/ota/ (start it before the gNB: it is the jbpf IPC primary).
-#   ~/code/E3Controller/out/bin/e3_controller --config bringup/e3/e3_controller.yml
+# bringup/run_e3_stack.sh replaces @REPO@ and @E3C@ with the two checkouts and starts the controller on the result
+# (bringup/run/e3_controller.yml).
 #
 # radio: and shm: only matter to the L1-KPM service model (uplink slot IQ); they describe this cell
 # (20 MHz at 30 kHz = 51 PRBs, one receive port).
@@ -20,7 +21,7 @@ jbpf:
   ipc_name:          e3_controller
   run_path:          /dev/shm
   mem_size_bytes:    1073741824
-  codelet_base_path: /home/narend/code/E3Controller/codelets
+  codelet_base_path: @E3C@/codelets
 
 e3:
   encoding:        asn1
@@ -56,7 +57,7 @@ prb_block:
 # is known here only by its size in bytes. A new telemetry stream is a codelet plus an entry here.
 slot_sm:
   enabled: true
-  codelet_dir: /home/narend/code/open-ai-ran-ocudu-jbpf/bringup/edgeric/codelets/edgeric_rt
+  codelet_dir: @REPO@/bringup/edgeric/codelets/edgeric_rt
   codelets:
     - name: rt_report                    # every UE's state for the slot
       object: rt_report.o
