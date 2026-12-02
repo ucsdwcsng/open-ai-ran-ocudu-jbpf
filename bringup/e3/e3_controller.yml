@@ -1,0 +1,73 @@
+# E3Controller for the n41 20 MHz cell of bringup/ota/ (start it before the gNB: it is the jbpf IPC primary).
+#   ~/code/E3Controller/out/bin/e3_controller --config bringup/e3/e3_controller.yml
+#
+# radio: and shm: only matter to the L1-KPM service model (uplink slot IQ); they describe this cell
+# (20 MHz at 30 kHz = 51 PRBs, one receive port).
+
+radio:
+  nof_ports:   1
+  nof_prbs:    51
+  nof_symbols: 14
+  scs_khz:     30
+
+shm:
+  name:        /e3_ran_buffers
+  size_bytes:  8388608
+  cbf16_scale: 1.0
+  writer: gnb
+
+jbpf:
+  ipc_name:          e3_controller
+  run_path:          /dev/shm
+  mem_size_bytes:    1073741824
+  codelet_base_path: /home/narend/code/E3Controller/codelets
+
+e3:
+  encoding:        asn1
+  link_layer:      zmq
+  transport:       ipc
+  setup_port:      9990
+  publisher_port:  9991
+  subscriber_port: 9999
+
+threads:
+  poll_core:        19
+  worker_core:      -1
+  publisher_core:   18
+  poll_interval_us: 100
+
+logging:
+  drops_log_path: ""
+  spectrum_stats_log_path: ""
+  latrec_dir: ""
+  libe3_log_level: 2
+
+slot_filter:
+  ue_free_only: false
+  slots: []
+
+prb_block:
+  enabled: false
+
+
+
+# The slot service model (RAN function 3): per-slot telemetry out, slot-targeted controls in. The controller
+# loads these codelets on the first subscription and moves their messages without reading them, so each stream
+# is known here only by its size in bytes. A new telemetry stream is a codelet plus an entry here.
+slot_sm:
+  enabled: true
+  codelet_dir: /home/narend/code/open-ai-ran-ocudu-jbpf/bringup/edgeric/codelets/edgeric_rt
+  codelets:
+    - name: rt_report                    # every UE's state for the slot
+      object: rt_report.o
+      hook: mac_sched_slot_report
+      telemetry: {channel: out_rt_report, id: 1, bytes: 1080}
+    - name: rt_ctrl                      # hands each control to the gNB's slot mailbox
+      object: rt_ctrl_mbx.o
+      hook: mac_sched_slot_ctrl
+      control: {channel: rt_act_in, bytes: 168}
+    - name: rt_outcome                   # the gNB's verdict on each control
+      object: rt_outcome.o
+      hook: mac_sched_slot_control_applied
+      telemetry: {channel: out_rt_outcome, id: 2, bytes: 40}
+target_slot: -1

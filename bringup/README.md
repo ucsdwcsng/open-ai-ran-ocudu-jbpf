@@ -38,22 +38,53 @@ JBPF_TIME_CLOCK=realtime ../../build/apps/gnb/gnb -c gnb_ota_tdd_n41_20mhz.yml -
 
 A gNB attaches to one controller only. `gnb ... --dryrun` checks that the files parse.
 
+## Run the fast loop on E3
+
+The E3Controller needs the slot service model (RAN function 3): branch `edgeric-slot-sm` of `../E3Controller`,
+built with `bringup/build_e3controller.sh`. The dApp side needs libe3's Python binding:
+
+```bash
+python3 -m venv bringup/edgeric/.venv
+bringup/edgeric/.venv/bin/pip install numpy libe3py==0.4.0     # torch as well, for the RL scheduler and training
+```
+
+```bash
+bringup/build_codelets.sh                 # rt_report, rt_ctrl_mbx, rt_outcome
+bringup/run_e3_stack.sh start             # E3Controller, then the gNB on the X410 with no core (it transmits)
+export EDGERIC_RT_APP_DIR=$PWD/bringup/edgeric/bridge          # where rt_wire.py is
+# What arrives, and what the gNB does with one action per report:
+bringup/edgeric/.venv/bin/python bringup/edgeric/muapp_host/tools/e3_probe.py --seconds 10 --send --lead 1
+# A scheduler (it sends actions only when the cell has UEs):
+(cd bringup/edgeric/muapp_host && ../.venv/bin/python muapps/sched_muapp.py --scheduler maxweight --transport e3)
+bringup/run_e3_stack.sh stop
+```
+
+The controller loads the three codelets when the first dApp subscribes and unloads them when the last one leaves.
+`e3/e3_controller.yml` lists them under `slot_sm:`; a new telemetry stream is a codelet plus an entry there.
+
 ## What is here
 
 | Path | What | From |
 |---|---|---|
 | `ota/gnb_ota_tdd_n41_20mhz.yml` | The cell: n41, NR-ARFCN 503004, 20 MHz TDD, PLMN 314370. Its `jbpf:` section moved to the two files below; the AMF and N3 addresses are still the k3d testbed's | edgeric-ocudu-jbpf `ota/` |
 | `ota/jbpf_jrtc.yml`, `ota/jbpf_e3.yml` | The `jbpf:` section for each controller | the cell file; `README_JBPF.md` section 4 |
-| `ota/ru_x410.yml` | The X410 on this bench: daughterboard 1 (sub-6 antennas), 30.72 MS/s, external 10 MHz | new; not yet run on the device |
+| `ota/ru_x410.yml` | The X410 on this bench: daughterboard 1, RF channel 1 (sub-6 antennas), 30.72 MS/s, external 10 MHz | new; the gNB starts on it, no UE has attached yet |
+| `ota/no_core.yml` | Runs the gNB with no 5G core, for work on the gNB, codelets and controller | new |
+| `e3/e3_controller.yml` | The E3Controller's configuration for this cell, with the slot service model's codelet list | new |
+| `run_e3_stack.sh` | Starts and stops the E3Controller and the gNB (logs in `run/`) | new |
 | `ota/saved/`, `ota/sims.conf` | The dashboard's saved cell/radio sets (B210) and the SIM list template | edgeric-ocudu-jbpf `ota/` |
 | `edgeric/codelets/` | `rt_report`, `rt_ctrl` (v1), `rt_ctrl_mbx` (v2, slot mailbox), their wire header and codelet-set YAMLs, plus the shared makefiles and `utils/` they build with | open-ai-ran-tutorial, branch `ocudu-26.10`, `jrtc-apps/codelets/` |
-| `edgeric/bridge/` | The jrtc xApp `rt_bridge` and its wire format: the piece an E3 relay replaces | edgeric-ocudu-jbpf `jrtc-apps/jrtc_apps/edgeric_rt/` |
+| `edgeric/codelets/edgeric_rt/rt_outcome.cpp` | Sends out the gNB's verdict on each actuation (hook `mac_sched_slot_control_applied`) | new |
+| `edgeric/muapp_host/edgeric_rt/rte2.py` | Has a second transport, `RtE3`: the same client over E3AP (`--transport e3`) | edgeric-ocudu-jbpf, extended |
+| `edgeric/muapp_host/tools/e3_probe.py` | Subscribes to the slot service model and prints what arrives; `--send` sends an action per report | new |
+| `edgeric/bridge/` | The jrtc xApp `rt_bridge` and its wire format (`rt_wire.py`, which the dApps also use): the piece the E3 relay replaces | edgeric-ocudu-jbpf `jrtc-apps/jrtc_apps/edgeric_rt/` |
 | `edgeric/muapp_host/` | muApps (`sched_muapp.py`, `train_ppo.py`, `eval.py`), the `edgeric_rt` library, trained PPO models, the container Dockerfile | edgeric-ocudu-jbpf `edgeric-rt/` at its HEAD |
 | `scripts/` | `setup_ota.sh`, `edgeric_rt.sh`, `edgeric_muapp.sh`, `traffic_ota.sh`, `status.sh`: reference only, they assume the k3d cluster, jrtc and that repository's layout | edgeric-ocudu-jbpf `scripts/` |
 | `open5gs/values-5g.yaml` | Core Helm values that serve PLMN 314370 | edgeric-ocudu-jbpf `open5gs/` |
 
 ## Not here
 
-- An EdgeRIC service model or relay in the E3Controller, and an E3 dApp in front of the muApps. With the
-  E3Controller as controller, nothing yet carries the slot report out or an actuation in.
+- The slot service model itself: it is in `../E3Controller`, branch `edgeric-slot-sm` (`src/e3sm/slot_relay.*`,
+  `src/e3sm/sm_slot/`).
+- A run with a UE. The fast loop has run against the gNB with an empty cell only.
 - A core. The k3d cluster of edgeric-ocudu-jbpf provides Open5GS and jrtc.

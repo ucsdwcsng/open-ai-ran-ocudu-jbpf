@@ -5,3 +5,6 @@ edgeric/codelets/edgeric_rt/*.pb.h
 edgeric/codelets/edgeric_rt/*.so
 edgeric/codelets/edgeric_rt/rt_report.py
 __pycache__/
+run/
+edgeric/.venv/
+edgeric/bridge/run/

@@ -180,4 +180,29 @@ static_assert(__builtin_offsetof(struct rt_ctrl_ctx_v2, slot_count) == 208, "rt_
 static_assert(sizeof(struct rt_ctrl_ctx_v2) == 928, "rt_ctrl_ctx_v2 layout");
 #endif
 
+// Outcome of one actuation (= jbpf_mac_sched_slot_control_applied_info), the context of
+// mac_sched_slot_control_applied and the message rt_outcome sends out. 40 bytes.
+#define RT_RESULT_APPLIED    (0) // = JBPF_RT_RESULT_*
+#define RT_RESULT_MISSED     (1)
+#define RT_RESULT_SUPERSEDED (2)
+#define RT_RESULT_EXPIRED    (3)
+#define RT_RESULT_INVALID    (4)
+#define RT_RESULT_DISCARDED  (5)
+
+struct rt_outcome_msg {
+    uint64_t slot_count;   // slot at which the scheduler acted
+    uint64_t target_count; // the resolved target slot (0 when it could not be resolved)
+    uint64_t t_slot_ns;    // CLOCK_MONOTONIC at the start of that slot
+    uint32_t request_id;   // the action's seq
+    uint32_t result;       // RT_RESULT_*
+    uint16_t kind;         // RT_KIND_*
+    uint16_t cell_id;
+    uint32_t pad;
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(struct rt_outcome_msg) == 40, "rt_outcome_msg layout");
+static_assert(__builtin_offsetof(struct rt_outcome_msg, request_id) == 24, "rt_outcome_msg layout");
+#endif
+
 #endif // EDGERIC_RT_WIRE_H

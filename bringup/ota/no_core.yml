@@ -1,0 +1,16 @@
+# Run the gNB with no 5G core: the cell comes up and the scheduler runs every slot, but no UE can register.
+# For bringing up the gNB, the codelets and the controller without a core:
+#   gnb -c gnb_ota_tdd_n41_20mhz.yml -c ru_x410.yml -c jbpf_e3.yml -c no_core.yml
+#
+# The addresses are overridden as well: the gNB resolves the AMF address even with no_core, and crashes at
+# start-up on a host name that does not resolve (the k3d service name of the cell file).
+cu_cp:
+  amf:
+    no_core: true
+    addr: 127.0.0.1
+    bind_addr: 127.0.0.1
+cu_up:
+  ngu:
+    no_core: true
+    socket:
+      - bind_addr: 127.0.0.1

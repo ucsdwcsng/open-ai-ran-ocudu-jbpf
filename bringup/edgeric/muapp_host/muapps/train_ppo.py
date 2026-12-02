@@ -60,6 +60,8 @@ def build_args(argv=None):
     ap.add_argument("--init-log-std", type=float, default=-0.5)
     ap.add_argument("--min-share", type=float, default=0.02)
     ap.add_argument("--lead", type=int, default=1)
+    ap.add_argument("--transport", choices=("socket", "e3"), default=None,
+                    help="socket: the jrtc bridge; e3: the E3Controller (default: EDGERIC_RT_TRANSPORT, else socket)")
     ap.add_argument("--work-conserving", action="store_true")
     ap.add_argument("--ue-map", default=os.path.join(rte2.APP_DIR, "run", "ue_map.txt"))
     ap.add_argument("--tag", default=None)
@@ -76,7 +78,7 @@ class Loop:
 
     def __init__(self, args):
         self.args = args
-        self.rt = rte2.RtE2(lead=args.lead)
+        self.rt = rte2.connect(lead=args.lead, transport=args.transport)
         self.ue_map = UeMap(args.ue_map)
         self.obs = Observer(args.ues, self.ue_map)
         self.flags = W.FLAG_WORK_CONSERVING if args.work_conserving else 0

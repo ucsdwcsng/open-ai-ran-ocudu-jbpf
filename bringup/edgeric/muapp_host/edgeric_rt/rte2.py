@@ -15,9 +15,10 @@ report of that slot echoes the action's seq with status HIT, which is how reward
 
 import os
 import socket
+import struct
 import sys
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import numpy as np
 
@@ -125,7 +126,10 @@ class RtE2:
     def _take(self, n, out):
         if n != W.REPORT_SIZE:
             return
-        rep = decode(bytes(self.buf[:n]))
+        self._take_report(bytes(self.buf[:n]), out)
+
+    def _take_report(self, buf, out):
+        rep = decode(buf)
         tti = int(rep["ran_tti"])
         if self.ric_time is not None:
             d = W.tti_diff(tti, self.ric_time)
@@ -158,6 +162,147 @@ class RtE2:
             self.send_fail += 1
             return None, None
         return self.seq, target
+
+
+# Slot service model of the E3Controller (RAN function 3): src/e3sm/sm_slot/e3sm_slot_wire.h there.
+E3_RAN_FUNCTION = 3
+E3_TELEMETRY_REPORT = 1  # rt_report: one jbpf_mac_sched_slot_report_info per slot
+E3_TELEMETRY_OUTCOME = 2  # rt_outcome: one jbpf_mac_sched_slot_control_applied_info per actuation
+E3_CONTROL_SLOT = 1  # one rt_action_msg for the gNB's slot mailbox
+E3_HDR = struct.Struct("<HBBHH")  # magic, version, reserved, telemetry id, payload length
+E3_MAGIC = 0x5E37
+# jbpf_mac_sched_slot_control_applied_info: slot_count, target_count, t_slot_ns, request_id, result, kind, cell_id, pad
+OUTCOME = struct.Struct("<QQQIIHHI")
+OUTCOME_NAMES = ("applied", "missed", "superseded", "expired", "invalid", "discarded")
+
+
+class RtE3(RtE2):
+    """The same client over E3AP: reports are indications of the E3Controller's slot service model and actions are
+    its controls (libe3's Python binding, libe3py). poll(), drain() and send() behave as in RtE2.
+
+    The gNB's verdict on each action (applied, missed, superseded, expired, invalid, discarded) arrives as a second
+    telemetry stream when the controller loads the outcome codelet: take_outcomes() returns them, and
+    outcome_counts counts them by result.
+
+    Environment: EDGERIC_E3_TRANSPORT ipc (default) | tcp, EDGERIC_E3_PORTS setup,publisher,subscriber (default
+    9990,9991,9999, the ASN.1 convention): both as in the controller's e3: section.
+    """
+
+    def __init__(self, run_dir=None, lead=1):
+        import libe3py as e3
+
+        self.e3 = e3
+        self.run_dir = run_dir or os.path.join(APP_DIR, "run")
+        os.makedirs(self.run_dir, exist_ok=True)
+        self.path = f"E3 RAN function {E3_RAN_FUNCTION}"
+        self.lead = lead
+        self.ric_time = None
+        self.seq = 0
+        self.reports = self.lazy_ric = self.lost = self.stale = self.restarts = self.sent = self.send_fail = 0
+        self.outcomes = deque(maxlen=65536)
+        self.outcome_counts = [0] * len(OUTCOME_NAMES)
+
+        cfg = e3.E3Config()
+        cfg.role = e3.E3Role_DAPP
+        cfg.link_layer = e3.E3LinkLayer_ZMQ
+        tcp = os.environ.get("EDGERIC_E3_TRANSPORT", "ipc") == "tcp"
+        cfg.transport_layer = e3.E3TransportLayer_TCP if tcp else e3.E3TransportLayer_IPC
+        cfg.encoding = e3.EncodingFormat_ASN1
+        ports = [int(p) for p in os.environ.get("EDGERIC_E3_PORTS", "9990,9991,9999").split(",")]
+        cfg.setup_port, cfg.publisher_port, cfg.subscriber_port = ports
+        cfg.dapp_name = "edgeric_rt"
+        self.s = e3.DAppSession(cfg)
+        if self.s.start() != 0:
+            raise RuntimeError("E3: cannot start the dApp session")
+        if self.s.wait_for_setup(5000) != 0:
+            self.s.stop()
+            raise RuntimeError("E3: no setup response; is the E3Controller running with the same transport?")
+        telemetry = None
+        for i in range(self.s.setup_ran_function_count()):
+            if self.s.setup_ran_function_id(i) == E3_RAN_FUNCTION:
+                telemetry = [int(x) for x in self.s.setup_ran_function_telemetry(i)]
+        if telemetry is None:
+            self.s.stop()
+            raise RuntimeError(f"E3: the controller does not offer RAN function {E3_RAN_FUNCTION} (slot_sm.enabled)")
+        self.telemetry = telemetry
+        if self.s.subscribe(E3_RAN_FUNCTION, telemetry, [E3_CONTROL_SLOT], -1, -1) < 0:
+            self.s.stop()
+            raise RuntimeError("E3: subscribe failed")
+
+    def close(self):
+        try:
+            self.s.unsubscribe(E3_RAN_FUNCTION)
+            self.s.release()
+        finally:
+            self.s.stop()
+
+    def _events(self, timeout_ms, out):
+        evs = self.s.poll_events(256, timeout_ms)
+        for ev in evs:
+            if ev.kind != self.e3.E3_EVENT_INDICATION or ev.ran_function_id != E3_RAN_FUNCTION:
+                continue
+            buf = ev.get_payload()
+            if len(buf) < E3_HDR.size:
+                continue
+            magic, _ver, _res, tel, length = E3_HDR.unpack_from(buf, 0)
+            body = buf[E3_HDR.size:]
+            if magic != E3_MAGIC or length != len(body):
+                continue
+            if tel == E3_TELEMETRY_REPORT and length == W.REPORT_SIZE:
+                self._take_report(body, out)
+            elif tel == E3_TELEMETRY_OUTCOME and length == OUTCOME.size:
+                o = OUTCOME.unpack(body)
+                self.outcomes.append(o)
+                if o[4] < len(self.outcome_counts):
+                    self.outcome_counts[o[4]] += 1
+        return len(evs)
+
+    def poll(self, timeout=1.0):
+        out = []
+        n = self._events(max(1, int(timeout * 1000)), out)
+        while n == 256:
+            n = self._events(0, out)
+        if len(out) > 1:
+            self.lazy_ric += len(out) - 1
+        return out
+
+    def drain(self):
+        out = []
+        while self._events(0, out) > 0:
+            pass
+        return len(out)
+
+    def take_outcomes(self):
+        """Outcomes received since the last call: (slot_count, target_count, t_slot_ns, request_id, result, kind,
+        cell_id, pad) tuples, result indexing OUTCOME_NAMES."""
+        out = list(self.outcomes)
+        self.outcomes.clear()
+        return out
+
+    def send(self, rep, weights, flags=0, hold=0, lead=None):
+        target = self.target_tti(rep, lead)
+        if target is None or not weights:
+            return None, None
+        self.seq = (self.seq + 1) & 0xFFFFFFFF
+        # No bridge stamps the send time on this path, so it is stamped here.
+        msg = W.encode_action(self.seq, target, int(rep["ran_tti"]), sorted(weights.items()), flags=flags,
+                              hold=hold, t_src_report_ns=int(rep["t_report_ns"]), t_sent_ns=now_ns())
+        if self.s.send_control(E3_RAN_FUNCTION, E3_CONTROL_SLOT, msg) < 0:
+            self.send_fail += 1
+            return None, None
+        self.sent += 1
+        return self.seq, target
+
+
+def connect(lead=1, transport=None):
+    """The RT-E2 client for `transport`: "socket" (the jrtc bridge's Unix sockets) or "e3" (the E3Controller).
+    Default: EDGERIC_RT_TRANSPORT, else "socket"."""
+    transport = transport or os.environ.get("EDGERIC_RT_TRANSPORT", "socket")
+    if transport == "e3":
+        return RtE3(lead=lead)
+    if transport == "socket":
+        return RtE2(lead=lead)
+    raise ValueError(f"unknown transport {transport!r}: socket or e3")
 
 
 def to_int_weights(w, min_share=0.0, scale=1 << 16):

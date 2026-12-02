@@ -50,6 +50,8 @@ def build_args(argv=None):
     ap.add_argument("--pf-mode", choices=("cqi", "rate"), default="cqi")
     ap.add_argument("--pf-alpha", type=float, default=0.01)
     ap.add_argument("--lead", type=int, default=1, help="target the first DL slot >= lead TTIs after the report")
+    ap.add_argument("--transport", choices=("socket", "e3"), default=None,
+                    help="socket: the jrtc bridge; e3: the E3Controller (default: EDGERIC_RT_TRANSPORT, else socket)")
     ap.add_argument("--work-conserving", action="store_true", help="RBs a UE cannot use go to the others")
     ap.add_argument("--greedy-pdcch", action="store_true", help="let DL use the whole PDCCH budget")
     ap.add_argument("--hold", type=int, default=0, help="TTIs the gNB may re-apply an action after its HIT")
@@ -108,7 +110,7 @@ def main(argv=None):
     for m in rte2.Pacer.apply(rte2.parse_cpus(args.cpus), args.fifo):
         print(f"[sched] {m}", flush=True)
 
-    rt = rte2.RtE2(lead=args.lead)
+    rt = rte2.connect(lead=args.lead, transport=args.transport)
     ctl = Ctl(rt.run_dir)
     tag = args.tag or f"{args.scheduler}-{time.strftime('%Y%m%d-%H%M%S')}"
     out_dir = os.path.join(args.runs_dir, tag)
