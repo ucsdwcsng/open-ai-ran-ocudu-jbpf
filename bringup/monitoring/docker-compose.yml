@@ -1,0 +1,18 @@
+# VictoriaMetrics for the monitoring feed: one container, data in a named volume, on the host at 127.0.0.1:8428.
+# A dApp started with VM_URL=http://127.0.0.1:8428/write pushes a summary of the slot reports every 100 ms
+# (edgeric_rt/metrics.py, VmPusher). This is the slow, one-way feed; the per-slot loop does not depend on it.
+#
+#   docker compose -f bringup/monitoring/docker-compose.yml up -d
+#   curl -s 'http://127.0.0.1:8428/api/v1/query?query=edgeric_rt_dl_hit_pct'
+services:
+  victoriametrics:
+    container_name: e3_victoriametrics
+    image: victoriametrics/victoria-metrics:v1.108.1
+    command: ["-retentionPeriod=30d", "-storageDataPath=/storage"]
+    ports:
+      - "127.0.0.1:8428:8428"
+    volumes:
+      - vmdata:/storage
+
+volumes:
+  vmdata:

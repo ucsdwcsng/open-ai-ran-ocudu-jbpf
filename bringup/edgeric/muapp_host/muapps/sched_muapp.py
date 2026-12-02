@@ -122,6 +122,11 @@ def main(argv=None):
               alloc=args.alloc)
     sel = policies.SlotSelector()
 
+    def outcomes():
+        """The gNB's verdicts so far by result, on a transport that receives them (E3)."""
+        counts = getattr(rt, "outcome_counts", None)
+        return {f"outcome_{n}": c for n, c in zip(rte2.OUTCOME_NAMES, counts)} if counts else None
+
     def flags():
         return (W.FLAG_WORK_CONSERVING if st["wc"] else 0) | (W.FLAG_GREEDY_PDCCH if st["greedy"] else 0)
 
@@ -173,7 +178,7 @@ def main(argv=None):
                 if log:
                     log.add(r)
                 win.add(r)
-                vm.add(r, now, {"scheduler": pol.name})
+                vm.add(r, now, {"scheduler": pol.name}, outcomes())
 
             cmd, addr = ctl.poll()
             if cmd:

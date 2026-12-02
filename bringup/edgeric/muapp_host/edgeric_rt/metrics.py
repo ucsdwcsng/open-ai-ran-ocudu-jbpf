@@ -136,8 +136,9 @@ class VmPusher:
         if self.url:
             threading.Thread(target=self._run, daemon=True).start()
 
-    def add(self, rep, now, tags):
-        """tags: e.g. {'scheduler': 'maxweight'}; ue names resolved by the caller via self.labels."""
+    def add(self, rep, now, tags, extra=None):
+        """tags: e.g. {'scheduler': 'maxweight'}; ue names resolved by the caller via self.labels. extra: integer
+        fields added to the cell-level line, e.g. the E3 transport's outcome counts."""
         if not self.url:
             return
         self.win.add(rep)
@@ -160,6 +161,7 @@ class VmPusher:
         for key in ("dl_hit_pct", "lat_p50_us", "lat_p99_us", "slack_p1_us", "rb_util"):
             if np.isfinite(s[key]):
                 f.append(f"{key}={s[key]:.3f}")
+        f += [f"{k}={int(v)}i" for k, v in (extra or {}).items()]
         lines.append(f"{self.measurement},{tagstr} {','.join(f)} {ts}")
         self.win.reset(int(rep["ran_tti"]))
         try:

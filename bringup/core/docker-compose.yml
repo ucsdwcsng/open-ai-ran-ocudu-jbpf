@@ -1,0 +1,35 @@
+# Open5GS 5G core for the bench, in one container (from edgeric-ocudu-jbpf's docker-compose.yml).
+# The gNB runs on the host and reaches the core over this bridge network: AMF and UPF at 10.53.1.2, the host
+# at 10.53.1.1 (ota/core_docker.yml). bringup/run_e3_stack.sh writes the subscriber file and starts this.
+services:
+  5gc:
+    container_name: open5gs_5gc
+    image: ocudu-bringup/open5gs:2.7.0
+    build:
+      context: open5gs
+      target: open5gs
+      args:
+        OS_VERSION: "22.04"
+        OPEN5GS_VERSION: "v2.7.0"
+    env_file:
+      - open5gs/open5gs.env
+    privileged: true
+    volumes:
+      - ${SUBSCRIBER_DIR:-../run/core}:/subscribers:ro
+    command: 5gc -c open5gs-5gc.yml
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.20 7777"]
+      interval: 3s
+      timeout: 1s
+      retries: 60
+    networks:
+      ran:
+        ipv4_address: 10.53.1.2
+
+networks:
+  ran:
+    ipam:
+      driver: default
+      config:
+        - subnet: 10.53.1.0/24
+          gateway: 10.53.1.1

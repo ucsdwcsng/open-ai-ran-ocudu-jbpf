@@ -1,0 +1,11 @@
+# The Open5GS core of bringup/core (docker compose), reached from a gNB on the host over the bridge network
+# 10.53.1.0/24: AMF and UPF at 10.53.1.2, this host at 10.53.1.1. Overrides the k3d addresses of the cell file.
+cu_cp:
+  amf:
+    addr: 10.53.1.2
+    port: 38412
+    bind_addr: 10.53.1.1
+cu_up:
+  ngu:
+    socket:
+      - bind_addr: 10.53.1.1

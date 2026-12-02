@@ -3,7 +3,8 @@
 
 Mirrors jrtc-apps/codelets/edgeric_rt/rt_wire.h:
   - the per-TTI report the rt_report codelet emits (nanopb rt_report, 1080 bytes),
-  - the 168-byte action the bridge writes into the rt_ctrl codelet's rt_act_in channel.
+  - the 168-byte action the bridge writes into the rt_ctrl codelet's rt_act_in channel,
+  - the 176-byte actuation a dApp sends over E3 (the gNB's own record, passed through by rt_ctrl_pass).
 
 Standard library only, so the jrtc bridge xApp and the muApps in the edgeric container share it.
 """
@@ -75,6 +76,23 @@ assert ACTION_HDR.size == 40 and ACTION_SIZE == 168
 ACTION_TTI_OFFSET = 8
 ACTION_T_SENT_OFFSET = 32
 
+# ---- Actuation (the gNB's jbpf_rt_actuation, what the slot mailbox takes): target, t_src_report_ns, t_sent_ns
+# (u64), request_id, validity_slots, src_tti, flags (u32), target_kind, n (u16), kind (u32), then the 16 UE
+# entries of an action. The E3 path sends this record as it is (rt_ctrl_pass); on the jrtc path rt_ctrl_mbx builds
+# it from an action. ----
+ACTUATION_HDR = struct.Struct("<QQQIIIIHHI")
+ACTUATION_SIZE = ACTUATION_HDR.size + MAX_UES * ACTION_UE.size
+assert ACTUATION_HDR.size == 48 and ACTUATION_SIZE == 176
+
+# target_kind: what `target` means.
+TARGET_NEXT = 0  # the slot being decided
+TARGET_TTI = 1  # the slot with this RANtime
+TARGET_COUNT = 2  # that exact slot count
+TARGET_AFTER = 3  # this many slots after the slot being decided
+
+# kind: what the actuation changes. The gNB reports a kind it does not know as invalid.
+KIND_DL_UE_WEIGHTS = 0  # per-UE DL weights: the PRB split
+
 _U32 = struct.Struct("<I")
 _U64 = struct.Struct("<Q")
 
@@ -125,6 +143,28 @@ def decode_action(buf):
     ues = [ACTION_UE.unpack_from(buf, ACTION_HDR.size + i * ACTION_UE.size)[:2] for i in range(min(n, MAX_UES))]
     return dict(magic=magic, ver=ver, n=n, seq=seq, tti=tti, src_tti=src_tti, flags=flags, hold=hold,
                 t_src_report_ns=t_src, t_sent_ns=t_sent, weights=[(u, w) for w, u in ues])
+
+
+def encode_actuation(request_id, target, src_tti, weights, flags=0, hold=0, t_src_report_ns=0, t_sent_ns=0,
+                     kind=KIND_DL_UE_WEIGHTS, target_kind=TARGET_TTI):
+    """Actuation bytes. weights as in encode_action; hold = slots it stays in force after its target slot."""
+    w = [(int(u), int(x)) for u, x in weights][:MAX_UES]
+    buf = bytearray(ACTUATION_SIZE)
+    ACTUATION_HDR.pack_into(buf, 0, target, t_src_report_ns, t_sent_ns, request_id & 0xFFFFFFFF, 1 + hold,
+                            src_tti & 0xFFFFFFFF, flags, target_kind, len(w), kind)
+    for i, (ue, x) in enumerate(w):
+        ACTION_UE.pack_into(buf, ACTUATION_HDR.size + i * ACTION_UE.size, max(0, min(x, 0xFFFFFFFF)), ue, 0, 0)
+    return bytes(buf)
+
+
+def decode_actuation(buf):
+    if len(buf) != ACTUATION_SIZE:
+        raise ValueError(f"actuation is {len(buf)} bytes, expected {ACTUATION_SIZE}")
+    target, t_src, t_sent, request_id, validity, src_tti, flags, target_kind, n, kind = ACTUATION_HDR.unpack_from(buf, 0)
+    ues = [ACTION_UE.unpack_from(buf, ACTUATION_HDR.size + i * ACTION_UE.size)[:2] for i in range(min(n, MAX_UES))]
+    return dict(target=target, t_src_report_ns=t_src, t_sent_ns=t_sent, request_id=request_id,
+                validity_slots=validity, src_tti=src_tti, flags=flags, target_kind=target_kind, n=n, kind=kind,
+                weights=[(u, w) for w, u in ues])
 
 
 def stamp_sent(buf, t_ns):

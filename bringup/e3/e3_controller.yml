@@ -62,10 +62,10 @@ slot_sm:
       object: rt_report.o
       hook: mac_sched_slot_report
       telemetry: {channel: out_rt_report, id: 1, bytes: 1080}
-    - name: rt_ctrl                      # hands each control to the gNB's slot mailbox
-      object: rt_ctrl_mbx.o
+    - name: rt_ctrl                      # hands each control to the gNB's slot mailbox, unread
+      object: rt_ctrl_pass.o
       hook: mac_sched_slot_ctrl
-      control: {channel: rt_act_in, bytes: 168}
+      control: {channel: rt_actuation_in, id: 1, bytes: 176}
     - name: rt_outcome                   # the gNB's verdict on each control
       object: rt_outcome.o
       hook: mac_sched_slot_control_applied

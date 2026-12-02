@@ -332,5 +332,165 @@ class PickQualityTest(unittest.TestCase):
         self.assertEqual(pick_quality(x, 2, m, "cat")[0], 1.0)
 
 
+class FakeE3:
+    """Stands in for the libe3py module: the names RtE3 reads from it."""
+
+    E3Role_DAPP = E3LinkLayer_ZMQ = E3TransportLayer_TCP = E3TransportLayer_IPC = EncodingFormat_ASN1 = 0
+    E3_EVENT_INDICATION = 1
+
+    class E3Config:
+        pass
+
+
+class FakeEvent:
+    def __init__(self, payload, ran_function_id=rte2.E3_RAN_FUNCTION, kind=FakeE3.E3_EVENT_INDICATION):
+        self.kind, self.ran_function_id, self._payload = kind, ran_function_id, payload
+
+    def get_payload(self):
+        return self._payload
+
+
+class FakeSession:
+    """Stands in for libe3py's DAppSession: a controller that offers RAN function 3 with telemetry 1 and 2 and
+    control 1, hands out the events queued in `events`, and keeps every control in `controls`."""
+
+    def __init__(self, ran_functions=(rte2.E3_RAN_FUNCTION,)):
+        self.ran_functions, self.events, self.controls, self.subscribed = ran_functions, [], [], None
+
+    def start(self):
+        return 0
+
+    def stop(self):
+        pass
+
+    def wait_for_setup(self, timeout_ms):
+        return 0
+
+    def setup_ran_function_count(self):
+        return len(self.ran_functions)
+
+    def setup_ran_function_id(self, i):
+        return self.ran_functions[i]
+
+    def setup_ran_function_telemetry(self, i):
+        return [rte2.E3_TELEMETRY_REPORT, rte2.E3_TELEMETRY_OUTCOME]
+
+    def setup_ran_function_control(self, i):
+        return [rte2.E3_CONTROL_SLOT]
+
+    def subscribe(self, ran_function, telemetry, controls, a, b):
+        self.subscribed = (ran_function, list(telemetry), list(controls))
+        return 0
+
+    def unsubscribe(self, ran_function):
+        pass
+
+    def release(self):
+        pass
+
+    def poll_events(self, max_events, timeout_ms):
+        out, self.events = self.events[:max_events], self.events[max_events:]
+        return out
+
+    def send_control(self, ran_function, control_id, payload):
+        self.controls.append((ran_function, control_id, bytes(payload)))
+        return 0
+
+
+def indication(telemetry_id, body, magic=rte2.E3_MAGIC):
+    return FakeEvent(rte2.E3_HDR.pack(magic, rte2.E3_VERSION, 0, telemetry_id, len(body)) + bytes(body))
+
+
+class E3TransportTest(unittest.TestCase):
+    """RtE3 against a fake session: what it takes from indications and the exact bytes of its controls."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.s = FakeSession()
+        self.rt = rte2.RtE3(run_dir=self.dir, lead=1, session=self.s, e3=FakeE3)
+
+    def test_subscribes_to_everything_the_controller_offers(self):
+        self.assertEqual(self.s.subscribed, (3, [1, 2], [1]))
+
+    def test_refuses_a_controller_without_the_slot_model(self):
+        with self.assertRaises(RuntimeError):
+            rte2.RtE3(run_dir=self.dir, session=FakeSession(ran_functions=(1, 2)), e3=FakeE3)
+
+    def test_reports_and_outcomes_come_from_their_streams(self):
+        outcome = rte2.OUTCOME.pack(500, 500, 123, 7, 0, 0, 0, 0)  # request 7, applied
+        self.s.events = [indication(rte2.E3_TELEMETRY_REPORT, make_report(100, UES).tobytes()),
+                         indication(rte2.E3_TELEMETRY_OUTCOME, outcome),
+                         indication(rte2.E3_TELEMETRY_REPORT, make_report(101, UES).tobytes())]
+        reps = self.rt.poll(timeout=0.001)
+        self.assertEqual([int(r["ran_tti"]) for r in reps], [100, 101])
+        self.assertEqual(self.rt.outcome_counts[rte2.OUTCOME_NAMES.index("applied")], 1)
+        self.assertEqual(self.rt.take_outcomes()[0][3], 7)
+        self.assertEqual(self.rt.take_outcomes(), [])
+
+    def test_malformed_indications_are_dropped(self):
+        rep = make_report(100, UES).tobytes()
+        self.s.events = [indication(rte2.E3_TELEMETRY_REPORT, rep, magic=0x1234),  # wrong magic
+                         indication(rte2.E3_TELEMETRY_REPORT, rep[:-4]),  # not a report's size
+                         indication(99, rep),  # a stream this client does not know
+                         FakeEvent(b"\x37\x5e"),  # shorter than the header
+                         FakeEvent(rte2.E3_HDR.pack(rte2.E3_MAGIC, 1, 0, 1, 8) + rep),  # length field is wrong
+                         FakeEvent(rep, ran_function_id=2)]  # another RAN function
+        self.assertEqual(self.rt.poll(timeout=0.001), [])
+
+    def test_a_control_is_the_header_then_the_gnb_actuation(self):
+        rep = make_report(1006, UES, dl_mask=sum(1 << k for k in range(32) if (6 + k) % 10 < 7))
+        seq, target = self.rt.send(rep, {0: 65536, 3: 1}, flags=W.FLAG_WORK_CONSERVING, hold=2)
+        self.assertEqual((seq, target), (1, 1010))  # the first DL slot after the UL slots
+        (ran_function, control_id, msg), = self.s.controls
+        self.assertEqual((ran_function, control_id), (3, 1))
+        self.assertEqual(len(msg), 8 + 176)
+        # The envelope, as src/e3sm/sm_slot/e3sm_slot_wire.h of the E3Controller reads it: magic 0x5E37,
+        # version 1, control id 1, 176 payload bytes, little endian.
+        self.assertEqual(msg[:8], bytes([0x37, 0x5E, 0x01, 0x00, 0x01, 0x00, 0xB0, 0x00]))
+        a = W.decode_actuation(msg[8:])
+        self.assertEqual((a["request_id"], a["target"], a["target_kind"], a["src_tti"]), (1, 1010, W.TARGET_TTI, 1006))
+        self.assertEqual((a["validity_slots"], a["flags"], a["kind"]), (3, W.FLAG_WORK_CONSERVING, 0))
+        self.assertEqual(a["weights"], [(0, 65536), (3, 1)])
+        self.assertEqual(a["t_src_report_ns"], int(rep["t_report_ns"]))
+        self.assertGreater(a["t_sent_ns"], 0)
+
+    def test_actuation_bytes_match_the_gnb_struct(self):
+        # jbpf_rt_actuation: target u64 @0, request_id u32 @24, validity u32 @28, target_kind u16 @40, n u16 @42,
+        # kind u32 @44, ue[0] {weight u32, du_ue_index u16} @48.
+        b = W.encode_actuation(0x11223344, 0x0102030405060708, 9, [(5, 0xAABBCCDD)], hold=0, kind=7,
+                               target_kind=W.TARGET_COUNT)
+        self.assertEqual(b[0:8], bytes([8, 7, 6, 5, 4, 3, 2, 1]))
+        self.assertEqual(b[24:28], bytes([0x44, 0x33, 0x22, 0x11]))
+        self.assertEqual(b[28:32], bytes([1, 0, 0, 0]))
+        self.assertEqual(b[40:48], bytes([2, 0, 1, 0, 7, 0, 0, 0]))
+        self.assertEqual(b[48:54], bytes([0xDD, 0xCC, 0xBB, 0xAA, 5, 0]))
+
+    def test_nothing_is_sent_without_weights_or_a_dl_slot(self):
+        self.assertEqual(self.rt.send(make_report(10, UES), {}), (None, None))
+        self.assertEqual(self.rt.send(make_report(10, UES, dl_mask=0), {0: 1}), (None, None))
+        self.assertEqual(self.s.controls, [])
+
+    def test_each_scheduler_reaches_the_wire(self):
+        """fixed, maxweight and rr from a report with four UEs to the weights in the control."""
+        rep = make_report(100, UES)
+        fixed = policies.Fixed("0.1 0.2 0.3 0.4", UeMap(None)).weights(rep)
+        cases = [(fixed, {0, 1, 2, 3}), (policies.MaxWeight().weights(rep), {0, 1, 3}),
+                 (policies.RoundRobin().weights(rep), {0, 1, 3})]
+        for weights, ues in cases:
+            self.s.controls.clear()
+            self.rt.send(rep, rte2.to_int_weights(weights))
+            a = W.decode_actuation(self.s.controls[0][2][8:])
+            self.assertEqual({u for u, w in a["weights"] if w > 0}, ues)
+        # fixed: the shares survive the conversion to integers.
+        self.s.controls.clear()
+        self.rt.send(rep, rte2.to_int_weights(fixed))
+        w = dict(W.decode_actuation(self.s.controls[0][2][8:])["weights"])
+        self.assertAlmostEqual(w[3] / sum(w.values()), 0.4, places=3)
+
+    def test_send_control_carries_any_payload_under_any_id(self):
+        self.assertTrue(self.rt.send_control(5, b"\x01\x02\x03"))
+        self.assertEqual(self.s.controls[-1], (3, 5, bytes([0x37, 0x5E, 1, 0, 5, 0, 3, 0, 1, 2, 3])))
+
+
 if __name__ == "__main__":
     unittest.main()
