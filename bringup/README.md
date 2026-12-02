@@ -40,8 +40,15 @@ A gNB attaches to one controller only. `gnb ... --dryrun` checks that the files 
 
 ## Run the fast loop on E3
 
-The E3Controller needs the slot service model (RAN function 3): branch `edgeric-slot-sm` of `../E3Controller`,
-built with `bringup/build_e3controller.sh`. The dApp side needs libe3's Python binding:
+The E3Controller needs the slot service model (RAN function 3). It is kept in this repository as two patches on
+Northeastern's `wineslab/E3Controller` (`bringup/e3controller/`):
+
+```bash
+bringup/get_e3controller.sh               # clones ../E3Controller at the base commit and applies the patches
+bringup/build_e3controller.sh             # -> ../E3Controller/out/bin/e3_controller
+```
+
+The dApp side needs libe3's Python binding:
 
 ```bash
 python3 -m venv bringup/edgeric/.venv
@@ -77,6 +84,7 @@ bringup/run_e3_stack.sh stop              # from the repository root
   cannot keep up with the radio: it prints `Late: ...` every second and controls miss their slots. The script
   keeps the gNB on fast cores (`GNB_CORES`, default `5-9,15-16`) and leaves 18 and 19 to the controller and 17 to
   a dApp. A healthy run prints no `Late:` lines in `run/gnb.out`.
+- **Settling.** The radio reports a few late transmissions in the first 30 s after `start`. Measure after that.
 - **Codelets.** The controller loads the three codelets when the first dApp subscribes and unloads them when the
   last one leaves. `e3/e3_controller.yml` lists them under `slot_sm:`.
 
@@ -148,6 +156,7 @@ g++ -std=c++17 -Isrc tests/test_slot_sm.cpp -o /tmp/test_slot_sm && /tmp/test_sl
 | `core/` | Open5GS 2.7.0 in one container (docker compose), serving PLMN 314370 / TAC 1; PLMN, TAC and DNN come from `core/open5gs/open5gs.env`. Without the web UI | edgeric-ocudu-jbpf `docker-compose.yml` and `open5gs/` |
 | `monitoring/docker-compose.yml` | VictoriaMetrics for the monitoring feed | new |
 | `e3/e3_controller.yml` | The E3Controller's configuration for this cell, with the slot service model's codelet list | new |
+| `e3controller/`, `get_e3controller.sh` | The slot service model as patches on `wineslab/E3Controller` at `2a2545b`, and the script that clones it and applies them | new |
 | `run_e3_stack.sh` | Starts and stops the core, the E3Controller and the gNB (logs in `run/`) | new |
 | `ota/saved/`, `ota/sims.conf` | The dashboard's saved cell/radio sets (B210) and the SIM list template | edgeric-ocudu-jbpf `ota/` |
 | `edgeric/codelets/` | `rt_report`, `rt_ctrl` (v1), `rt_ctrl_mbx` (v2, slot mailbox), their wire header and codelet-set YAMLs, plus the shared makefiles and `utils/` they build with | open-ai-ran-tutorial, branch `ocudu-26.10`, `jrtc-apps/codelets/` |
@@ -163,8 +172,8 @@ g++ -std=c++17 -Isrc tests/test_slot_sm.cpp -o /tmp/test_slot_sm && /tmp/test_sl
 
 ## Not here
 
-- The slot service model itself: it is in `../E3Controller`, branch `edgeric-slot-sm` (`src/e3sm/slot_relay.*`,
-  `src/e3sm/sm_slot/`).
+- The E3Controller's source. `e3controller/` holds only our two patches on it (the slot service model:
+  `src/e3sm/slot_relay.*`, `src/e3sm/sm_slot/`); `get_e3controller.sh` fetches the rest from Northeastern.
 - A run with a UE. The fast loop has run against the gNB with an empty cell only: no UE has attached to this
   core or this radio configuration, and no scheduler has weighted a real UE over E3.
 - jrtc. The k3d cluster of edgeric-ocudu-jbpf provides it.

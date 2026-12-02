@@ -1,0 +1,1094 @@
+From 62944156ea9578e81fe1f6537f7ada58668f46a0 Mon Sep 17 00:00:00 2001
+From: narrowendrun <narendran100900@gmail.com>
+Date: Tue, 1 Dec 2026 18:17:45 -0600
+Subject: [PATCH 1/2] Add the slot service model (RAN function 3)
+
+Per-slot telemetry out and slot-targeted controls in, for dApps that
+decide something for a named slot, such as a scheduler. The slot timing
+stays in the gNB: a control names its target slot and the gNB's slot
+mailbox applies it in that slot or reports why not.
+
+SlotRelay loads the codelets listed under slot_sm in the configuration,
+hands every message of their output channels to E3SMSlot as telemetry,
+and writes every RF=3 control to the one control input, oldest first.
+Neither reads the messages: a stream is known by its size, so a new
+stream is a codelet and a configuration entry. An accepted control is
+not acknowledged; the gNB's outcome for it comes back as telemetry.
+---
+ CMakeLists.txt                    |   3 +
+ configs/e3_controller.yaml        |  29 ++++
+ docs/service-models.md            |  30 ++++
+ include/e3_config.h               |  27 ++++
+ src/e3_config.cpp                 | 111 ++++++++++++-
+ src/e3_controller.cpp             |  45 ++++++
+ src/e3sm/slot_relay.cpp           | 255 ++++++++++++++++++++++++++++++
+ src/e3sm/slot_relay.h             | 157 ++++++++++++++++++
+ src/e3sm/sm_slot/e3sm_slot.cpp    | 123 ++++++++++++++
+ src/e3sm/sm_slot/e3sm_slot.h      |  73 +++++++++
+ src/e3sm/sm_slot/e3sm_slot_wire.h |  39 +++++
+ 11 files changed, 891 insertions(+), 1 deletion(-)
+ create mode 100644 src/e3sm/slot_relay.cpp
+ create mode 100644 src/e3sm/slot_relay.h
+ create mode 100644 src/e3sm/sm_slot/e3sm_slot.cpp
+ create mode 100644 src/e3sm/sm_slot/e3sm_slot.h
+ create mode 100644 src/e3sm/sm_slot/e3sm_slot_wire.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2087eca..3e2ab48 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -266,6 +266,9 @@ add_executable(e3_controller
+   src/e3sm/sm_spectrum/e3sm_spect_wrapper.cpp
+   # the PRB block's way into the gNB's scheduler
+   src/e3sm/prb_block_relay.cpp
++  # RF=3 Slot SM (per-slot telemetry, slot-targeted controls) and its relay
++  src/e3sm/sm_slot/e3sm_slot.cpp
++  src/e3sm/slot_relay.cpp
+   # RF=2 L1-KPM SM (NVIDIA-Aerial-conformant indications)
+   src/e3sm/l1_kpm/e3sm_layer_1.cpp
+   src/e3sm/l1_kpm/e3sm_layer1_wrapper.cpp
+diff --git a/configs/e3_controller.yaml b/configs/e3_controller.yaml
+index 8b220ef..cdd1f73 100644
+--- a/configs/e3_controller.yaml
++++ b/configs/e3_controller.yaml
+@@ -220,4 +220,33 @@ slot_filter:
+ # IQ path, and a block is ACKed but not applied.
+ prb_block:
+   enabled: false
++
++# ── Slot service model (RAN function 3) ──────────────────────────────────────
++# Per-slot telemetry out and slot-targeted controls in, for dApps that decide
++# something for a named slot (a scheduler, for one). The controller loads the
++# codelets listed here on the first RF=3 subscription and moves their messages
++# without reading them, so it knows each stream only by its size:
++#   telemetry  the codelet's output channel -> one indication per message,
++#              an 8-byte header (src/e3sm/sm_slot/e3sm_slot_wire.h) + the bytes
++#   control    one codelet's control input <- the bytes of each RF=3 control
++# The gNB's slot mailbox applies a control in exactly its target slot or reports
++# why not. The codelets below are the EdgeRIC-RT ones of ocudu-jbpf
++# (bringup/edgeric/codelets/edgeric_rt). See docs/service-models.md.
++slot_sm:
++  enabled: false
++  # codelet_dir: /path/to/ocudu-jbpf/bringup/edgeric/codelets/edgeric_rt
++  # codelets:
++  #   - name: rt_report
++  #     object: rt_report.o
++  #     hook: mac_sched_slot_report
++  #     telemetry: {channel: out_rt_report, id: 1, bytes: 1080}
++  #   - name: rt_ctrl
++  #     object: rt_ctrl_mbx.o
++  #     hook: mac_sched_slot_ctrl
++  #     control: {channel: rt_act_in, bytes: 168}
++  #   - name: rt_outcome
++  #     object: rt_outcome.o
++  #     hook: mac_sched_slot_control_applied
++  #     telemetry: {channel: out_rt_outcome, id: 2, bytes: 40}
++
+ target_slot: -1
+diff --git a/docs/service-models.md b/docs/service-models.md
+index e9862ba..9684ba1 100644
+--- a/docs/service-models.md
++++ b/docs/service-models.md
+@@ -121,6 +121,36 @@ It generates the types with libe3's codec set (`-no-gen-BER -no-gen-JER
+ -no-gen-OER`), because libe3's `asn_config.h` decides the layout of every type
+ table.
+ 
++## Slot (RF=3)
++
++Per-slot telemetry out and slot-targeted controls in, for dApps that decide
++something for a named slot: `src/e3sm/sm_slot/` and `src/e3sm/slot_relay.*`,
++enabled with `slot_sm.enabled`. The slot timing is in the gNB, not here: a
++control names its target slot, and the gNB's slot mailbox applies it in exactly
++that slot or reports why it did not.
++
++The controller moves the messages without reading them:
++
++| Direction | E3AP | Payload |
++|---|---|---|
++| Telemetry | Indication, RF=3 | `e3sm_slot_hdr` (8 bytes: magic, version, telemetry id, length), then the bytes the codelet of that stream wrote |
++| Control | DAppControlAction, RF=3, control id 1 | The bytes of one control, as the control codelet reads them |
++
++- **Configuration, not code.** `slot_sm.codelets` lists each codelet with its
++  hook, and either a telemetry stream (output channel, telemetry id, message
++  size) or the control input (channel, message size). A new stream is a codelet
++  and an entry there.
++- **Every control goes through.** Unlike the PRB block, a control never replaces
++  an earlier one in the controller: each has its own target slot.
++- **No ACK for an accepted control.** The answer is the outcome the gNB reports
++  for it, which comes back as telemetry. A control of the wrong size, or one
++  that cannot be queued, gets a negative ACK.
++- **Encoding.** The payloads are binary, so run the agent with
++  `e3.encoding: asn1`. The RAN function data is a JSON object in both encodings:
++  the streams and the control with their sizes.
++- **Every stream goes to every subscriber**, whichever telemetry ids it asked
++  for; the dApp picks by the header's telemetry id.
++
+ ## Adding a New Service Model
+ 
+ There are two flavours of SM, depending on what data it needs:
+diff --git a/include/e3_config.h b/include/e3_config.h
+index ac1aa73..189b178 100644
+--- a/include/e3_config.h
++++ b/include/e3_config.h
+@@ -195,6 +195,32 @@ struct PrbBlockConfig {
+     bool enabled = false;
+ };
+ 
++/*
++ * The slot service model (RAN function 3): per-slot telemetry out and
++ * slot-targeted controls in, through codelets named here. The controller moves
++ * their messages without reading them, so it knows each only by its size.
++ */
++struct SlotSmCodelet {
++    std::string name;    /* codelet name */
++    std::string object;  /* .o file, relative to codelet_dir */
++    std::string hook;    /* gNB hook it attaches to */
++
++    /* Telemetry stream = the codelet's output channel. Empty = none. */
++    std::string out_channel;
++    uint32_t    telemetry_id = 0;
++    uint32_t    out_bytes    = 0;
++
++    /* Control input channel. Empty = none. At most one codelet has it. */
++    std::string in_channel;
++    uint32_t    in_bytes = 0;
++};
++
++struct SlotSmConfig {
++    bool                       enabled = false;
++    std::string                codelet_dir;
++    std::vector<SlotSmCodelet> codelets;
++};
++
+ struct ControllerConfig {
+     RadioGeometry    radio;
+     ShmConfig        shm;
+@@ -204,6 +230,7 @@ struct ControllerConfig {
+     LoggingConfig    logging;
+     SlotFilterConfig slot_filter;
+     PrbBlockConfig   prb_block;
++    SlotSmConfig     slot_sm;
+ 
+     /*
+      * Legacy single-slot filter, kept for compatibility.
+diff --git a/src/e3_config.cpp b/src/e3_config.cpp
+index f272ada..82ee1bb 100644
+--- a/src/e3_config.cpp
++++ b/src/e3_config.cpp
+@@ -165,6 +165,61 @@ RadioGeometry::validate(std::string& err) const
+     return true;
+ }
+ 
++/* The slot service model's codelet list: complete entries, sizes the relay can
++ * carry, distinct telemetry ids and at most one control input. */
++static bool
++validate_slot_sm(const SlotSmConfig& cfg, std::string& err)
++{
++    static constexpr uint32_t kMaxMsgBytes = 2048; /* SlotRelay::kMaxMsgBytes */
++    static constexpr size_t   kMaxCodelets = 16;   /* JBPF_MAX_CODELETS_IN_CODELETSET */
++
++    if (!cfg.enabled) {
++        return true;
++    }
++    if (cfg.codelet_dir.empty() || cfg.codelets.empty()) {
++        err = "slot_sm.enabled needs slot_sm.codelet_dir and at least one entry in slot_sm.codelets";
++        return false;
++    }
++    if (cfg.codelets.size() > kMaxCodelets) {
++        err = "slot_sm.codelets: at most " + std::to_string(kMaxCodelets) + " codelets";
++        return false;
++    }
++    std::vector<uint32_t> ids;
++    unsigned              controls = 0;
++    for (const SlotSmCodelet& c : cfg.codelets) {
++        if (c.name.empty() || c.object.empty() || c.hook.empty()) {
++            err = "slot_sm.codelets: every entry needs name, object and hook";
++            return false;
++        }
++        if (!c.out_channel.empty()) {
++            if (c.telemetry_id == 0 || c.telemetry_id > 0xFFFF || c.out_bytes == 0 || c.out_bytes > kMaxMsgBytes) {
++                err = "slot_sm.codelets[" + c.name + "].telemetry: id must be 1..65535 and bytes 1.." +
++                      std::to_string(kMaxMsgBytes);
++                return false;
++            }
++            for (const uint32_t id : ids) {
++                if (id == c.telemetry_id) {
++                    err = "slot_sm.codelets: telemetry id " + std::to_string(id) + " is used twice";
++                    return false;
++                }
++            }
++            ids.push_back(c.telemetry_id);
++        }
++        if (!c.in_channel.empty()) {
++            controls++;
++            if (c.in_bytes == 0 || c.in_bytes > kMaxMsgBytes) {
++                err = "slot_sm.codelets[" + c.name + "].control: bytes must be 1.." + std::to_string(kMaxMsgBytes);
++                return false;
++            }
++        }
++    }
++    if (controls > 1) {
++        err = "slot_sm.codelets: at most one codelet may have a control input";
++        return false;
++    }
++    return true;
++}
++
+ bool
+ load_config(const std::string& path, ControllerConfig& out, std::string& err)
+ {
+@@ -193,7 +248,7 @@ load_config(const std::string& path, ControllerConfig& out, std::string& err)
+     }
+ 
+     if (!check_keys(root, "<root>",
+-                    {"radio", "shm", "jbpf", "e3", "threads", "logging", "slot_filter", "prb_block", "target_slot"}, err)) {
++                    {"radio", "shm", "jbpf", "e3", "threads", "logging", "slot_filter", "prb_block", "slot_sm", "target_slot"}, err)) {
+         return false;
+     }
+ 
+@@ -311,6 +366,42 @@ load_config(const std::string& path, ControllerConfig& out, std::string& err)
+             get(n, "enabled", out.prb_block.enabled);
+         }
+ 
++        /* ---- slot_sm ---- */
++        if (const auto n = root["slot_sm"]) {
++            if (!check_keys(n, "slot_sm", {"enabled", "codelet_dir", "codelets"}, err)) {
++                return false;
++            }
++            get(n, "enabled", out.slot_sm.enabled);
++            get(n, "codelet_dir", out.slot_sm.codelet_dir);
++            if (const auto list = n["codelets"]) {
++                for (const auto& c : list) {
++                    if (!check_keys(c, "slot_sm.codelets[]", {"name", "object", "hook", "telemetry", "control"}, err)) {
++                        return false;
++                    }
++                    SlotSmCodelet codelet;
++                    get(c, "name", codelet.name);
++                    get(c, "object", codelet.object);
++                    get(c, "hook", codelet.hook);
++                    if (const auto tel = c["telemetry"]) {
++                        if (!check_keys(tel, "slot_sm.codelets[].telemetry", {"channel", "id", "bytes"}, err)) {
++                            return false;
++                        }
++                        get(tel, "channel", codelet.out_channel);
++                        get(tel, "id", codelet.telemetry_id);
++                        get(tel, "bytes", codelet.out_bytes);
++                    }
++                    if (const auto ctl = c["control"]) {
++                        if (!check_keys(ctl, "slot_sm.codelets[].control", {"channel", "bytes"}, err)) {
++                            return false;
++                        }
++                        get(ctl, "channel", codelet.in_channel);
++                        get(ctl, "bytes", codelet.in_bytes);
++                    }
++                    out.slot_sm.codelets.push_back(std::move(codelet));
++                }
++            }
++        }
++
+         get(root, "target_slot", out.target_slot);
+     } catch (const std::exception& e) {
+         err = std::string("error parsing '") + path + "': " + e.what();
+@@ -358,6 +449,10 @@ load_config(const std::string& path, ControllerConfig& out, std::string& err)
+ 
+     /* The codelet's slot_mask is 64 bits wide, so slot indices above 63 cannot
+      * be selected (numerology > 2). */
++    if (!validate_slot_sm(out.slot_sm, err)) {
++        return false;
++    }
++
+     for (const uint32_t slot : out.slot_filter.slots) {
+         if (slot >= out.radio.slots_per_frame() || slot >= 64) {
+             std::ostringstream os;
+@@ -412,6 +507,20 @@ print_config(const ControllerConfig& cfg)
+     std::printf("  prb block:  %s\n", cfg.prb_block.enabled
+                                            ? "on (dApp PRB blocks go to the gNB's scheduler; no IQ on RF=1)"
+                                            : "off (RF=1 is the legacy eCPRI IQ path; blocks are not applied)");
++    std::printf("  slot sm:    %s\n", cfg.slot_sm.enabled ? "on (RF=3)" : "off");
++    for (const SlotSmCodelet& c : cfg.slot_sm.codelets) {
++        if (!cfg.slot_sm.enabled) {
++            break;
++        }
++        std::printf("              %s on %s", c.name.c_str(), c.hook.c_str());
++        if (!c.out_channel.empty()) {
++            std::printf(", telemetry id %u (%u bytes)", c.telemetry_id, c.out_bytes);
++        }
++        if (!c.in_channel.empty()) {
++            std::printf(", control input (%u bytes)", c.in_bytes);
++        }
++        std::printf("\n");
++    }
+     if (cfg.target_slot >= 0) {
+         std::printf("  target_slot: %d (controller-side filter)\n", cfg.target_slot);
+     }
+diff --git a/src/e3_controller.cpp b/src/e3_controller.cpp
+index 0761e9a..9b040a7 100644
+--- a/src/e3_controller.cpp
++++ b/src/e3_controller.cpp
+@@ -48,6 +48,8 @@ extern "C" {
+ #include "e3sm/iq_pipeline.h"
+ #include "e3sm/slot_iq_pipeline.h"
+ #include "e3sm/prb_block_relay.h"
++#include "e3sm/slot_relay.h"
++#include "e3sm/sm_slot/e3sm_slot.h"
+ 
+ // ---- Global state ----
+ 
+@@ -353,6 +355,29 @@ int main(int argc, char** argv)
+                                                                     std::move(prb_block_cfg));
+     }
+ 
++    /* slot_sm.enabled: the slot service model (RF=3). The relay loads the
++     * configured codelets on the first RF=3 subscription; the main loop hands
++     * their telemetry to the SM and writes the dApps' controls to the gNB. */
++    std::unique_ptr<e3sm_pipeline::SlotRelay> slot_relay;
++    if (config.slot_sm.enabled) {
++        e3sm_pipeline::SlotRelay::Config slot_cfg;
++        slot_cfg.lcm_socket_path = config.jbpf.lcm_socket_path;
++        slot_cfg.codelet_dir     = config.slot_sm.codelet_dir;
++        for (const e3config::SlotSmCodelet& c : config.slot_sm.codelets) {
++            e3sm_pipeline::SlotRelay::Codelet codelet;
++            codelet.name         = c.name;
++            codelet.object       = c.object;
++            codelet.hook         = c.hook;
++            codelet.out_channel  = c.out_channel;
++            codelet.telemetry_id = c.telemetry_id;
++            codelet.out_bytes    = c.out_bytes;
++            codelet.in_channel   = c.in_channel;
++            codelet.in_bytes     = c.in_bytes;
++            slot_cfg.codelets.push_back(std::move(codelet));
++        }
++        slot_relay = std::make_unique<e3sm_pipeline::SlotRelay>(io_ctx, dispatcher, std::move(slot_cfg));
++    }
++
+     // Register both service models.
+     //  - RF=1 Spectrum SM: PRB-blacklist control, into the gNB's scheduler
+     //                       with prb_block.enabled; otherwise ecpri_iq IQ
+@@ -383,6 +408,16 @@ int main(int argc, char** argv)
+         return 1;
+     }
+ 
++    if (slot_relay) {
++        /* The SM borrows the relay, which outlives it (see above). */
++        sm_result = agent.register_sm(std::make_unique<E3SMSlot>(*slot_relay));
++        if (sm_result != libe3::ErrorCode::SUCCESS) {
++            std::cerr << "Failed to register Slot SM (RF=3): "
++                      << libe3::error_code_to_string(sm_result) << "\n";
++            return 1;
++        }
++    }
++
+     // Both pipelines are deferred until first subscription. Each SM's start()
+     // boots its pipeline (codelet load via LCM IPC + worker thread) on the
+     // first dApp subscribe: E3SMSpectrum -> iq_pipeline (RF=1),
+@@ -439,6 +474,9 @@ int main(int argc, char** argv)
+         if (prb_block) {
+             prb_block->poll();
+         }
++        if (slot_relay) {
++            slot_relay->poll();
++        }
+ 
+         if (busy_poll) {
+ #if defined(__x86_64__) || defined(__i386__)
+@@ -469,6 +507,10 @@ int main(int argc, char** argv)
+     if (prb_block) {
+         prb_block->stop();
+     }
++    /* Unloads the slot codelets, if the Slot SM has not already. */
++    if (slot_relay) {
++        slot_relay->stop();
++    }
+     std::printf("[E3Controller] Stopping legacy IQ pipeline...\n");
+     iq_pipeline.stop();
+     std::printf("[E3Controller] Shutting down jbpf IO...\n");
+@@ -497,6 +539,9 @@ int main(int argc, char** argv)
+     if (prb_block) {
+         std::printf("%s\n", prb_block->summary().c_str());
+     }
++    if (slot_relay) {
++        std::printf("%s\n", slot_relay->summary().c_str());
++    }
+ 
+     std::printf("[E3Controller] Stopped.\n");
+ 
+diff --git a/src/e3sm/slot_relay.cpp b/src/e3sm/slot_relay.cpp
+new file mode 100644
+index 0000000..c226317
+--- /dev/null
++++ b/src/e3sm/slot_relay.cpp
+@@ -0,0 +1,255 @@
++/*
++ * SlotRelay — see slot_relay.h.
++ */
++
++#include "slot_relay.h"
++
++#include <cstdio>
++#include <cstring>
++
++extern "C" {
++#include "jbpf_lcm_ipc.h"
++}
++
++namespace e3sm_pipeline {
++
++static constexpr const char* kCodeletSetName = "slot_sm";
++
++struct jbpf_io_stream_id SlotRelay::make_stream_id(unsigned codelet_index, bool is_input)
++{
++    // "e3 slot sm" prefix, then the codelet index and the direction. Distinct
++    // from the ids of the other pipelines' codelets.
++    struct jbpf_io_stream_id id {
++        0xe3, 0x51, 0x07, 0x5d, 0x00, 0x00, 0x00, 0x00,
++        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
++    };
++    id.id[14] = static_cast<uint8_t>(codelet_index);
++    id.id[15] = is_input ? 0x01 : 0x00;
++    return id;
++}
++
++SlotRelay::SlotRelay(jbpf_io_ctx* io_ctx, JbpfDispatcher& dispatcher, Config cfg)
++    : io_ctx_(io_ctx), dispatcher_(dispatcher), config_(std::move(cfg))
++{
++    out_stream_ids_.resize(config_.codelets.size());
++    for (unsigned i = 0; i < config_.codelets.size(); i++) {
++        const Codelet& c = config_.codelets[i];
++        if (!c.in_channel.empty()) {
++            control_stream_id_ = make_stream_id(i, true);
++            control_bytes_     = c.in_bytes;
++        }
++        if (c.out_channel.empty()) {
++            continue;
++        }
++        out_stream_ids_[i] = make_stream_id(i, false);
++        // Registered before the codelets exist, so that the first message is
++        // not lost. The dispatcher releases the buffers after the handler
++        // returns.
++        const uint32_t telemetry_id = c.telemetry_id;
++        const uint32_t bytes        = c.out_bytes;
++        dispatcher_.register_stream(out_stream_ids_[i],
++                                    [this, telemetry_id, bytes](struct jbpf_io_stream_id*, void** bufs, int num_bufs) {
++                                        for (int b = 0; b < num_bufs; b++) {
++                                            if (bufs[b] == nullptr) {
++                                                continue;
++                                            }
++                                            telemetry_msgs_.fetch_add(1, std::memory_order_relaxed);
++                                            if (telemetry_) {
++                                                telemetry_(telemetry_id, bufs[b], bytes);
++                                            }
++                                        }
++                                    });
++    }
++}
++
++SlotRelay::~SlotRelay()
++{
++    stop();
++    for (unsigned i = 0; i < config_.codelets.size(); i++) {
++        if (!config_.codelets[i].out_channel.empty()) {
++            dispatcher_.unregister_stream(out_stream_ids_[i]);
++        }
++    }
++}
++
++// ---------------------------------------------------------------------------
++// libe3's threads
++// ---------------------------------------------------------------------------
++
++bool SlotRelay::start()
++{
++    if (running_.load(std::memory_order_acquire)) {
++        return true;
++    }
++    if (!load_codelets()) {
++        return false;
++    }
++    {
++        std::lock_guard<std::mutex> lock(io_mutex_);
++        loaded_ = true;
++    }
++    running_.store(true, std::memory_order_release);
++    return true;
++}
++
++void SlotRelay::stop()
++{
++    if (!running_.exchange(false, std::memory_order_acq_rel)) {
++        return;
++    }
++    std::lock_guard<std::mutex> lock(io_mutex_);
++    if (loaded_) {
++        unload_codelets();
++        loaded_ = false;
++    }
++}
++
++bool SlotRelay::submit(const uint8_t* data, std::size_t bytes)
++{
++    received_.fetch_add(1, std::memory_order_relaxed);
++    if (!running_.load(std::memory_order_acquire) || control_bytes_ == 0 || bytes != control_bytes_) {
++        rejected_.fetch_add(1, std::memory_order_relaxed);
++        return false;
++    }
++
++    std::lock_guard<std::mutex> lock(queue_mutex_);
++    if (queue_.size() >= kQueueDepth) {
++        rejected_.fetch_add(1, std::memory_order_relaxed);
++        return false;
++    }
++    queue_.emplace_back();
++    Control& c = queue_.back();
++    c.bytes    = static_cast<uint32_t>(bytes);
++    std::memcpy(c.data.data(), data, bytes);
++    queued_.store(queue_.size(), std::memory_order_release);
++    return true;
++}
++
++bool SlotRelay::load_codelets()
++{
++    jbpf_lcm_ipc_address_t address = {};
++    std::strncpy(address.path, config_.lcm_socket_path.c_str(), JBPF_LCM_IPC_ADDRESS_LEN - 1);
++
++    jbpf_codeletset_load_req_s load_req = {};
++    std::strncpy(load_req.codeletset_id.name, kCodeletSetName, JBPF_CODELETSET_NAME_LEN - 1);
++    load_req.num_codelet_descriptors = static_cast<int>(config_.codelets.size());
++
++    for (unsigned i = 0; i < config_.codelets.size(); i++) {
++        const Codelet& c    = config_.codelets[i];
++        auto&          desc = load_req.codelet_descriptor[i];
++        std::strncpy(desc.codelet_name, c.name.c_str(), JBPF_CODELET_NAME_LEN - 1);
++        std::strncpy(desc.hook_name, c.hook.c_str(), sizeof(desc.hook_name) - 1);
++
++        const std::string path = config_.codelet_dir + "/" + c.object;
++        std::strncpy(desc.codelet_path, path.c_str(), JBPF_PATH_LEN - 1);
++
++        desc.priority          = 1;
++        desc.runtime_threshold = 0;
++        desc.num_linked_maps   = 0;
++
++        if (!c.in_channel.empty()) {
++            desc.num_in_io_channel = 1;
++            std::strncpy(desc.in_io_channel[0].name, c.in_channel.c_str(), sizeof(desc.in_io_channel[0].name) - 1);
++            std::memcpy(&desc.in_io_channel[0].stream_id, &control_stream_id_, sizeof(jbpf_io_stream_id_t));
++            desc.in_io_channel[0].has_serde = false;
++        }
++        if (!c.out_channel.empty()) {
++            desc.num_out_io_channel = 1;
++            std::strncpy(desc.out_io_channel[0].name, c.out_channel.c_str(), sizeof(desc.out_io_channel[0].name) - 1);
++            std::memcpy(&desc.out_io_channel[0].stream_id, &out_stream_ids_[i], sizeof(jbpf_io_stream_id_t));
++            desc.out_io_channel[0].has_serde = false;
++        }
++    }
++
++    const int rc = jbpf_lcm_ipc_send_codeletset_load_req(&address, &load_req);
++    if (rc != 0) {
++        std::fprintf(stderr,
++                     "[SlotRelay] Failed to load codeletset '%s' (rc=%d). Is the gNB running, built with the hooks "
++                     "the configuration names, and can it read %s?\n",
++                     kCodeletSetName, rc, config_.codelet_dir.c_str());
++        return false;
++    }
++    std::printf("[SlotRelay] Codeletset '%s' loaded: %zu codelet(s)\n", kCodeletSetName, config_.codelets.size());
++    return true;
++}
++
++void SlotRelay::unload_codelets()
++{
++    jbpf_lcm_ipc_address_t address = {};
++    std::strncpy(address.path, config_.lcm_socket_path.c_str(), JBPF_LCM_IPC_ADDRESS_LEN - 1);
++
++    jbpf_codeletset_unload_req_s unload_req = {};
++    std::strncpy(unload_req.codeletset_id.name, kCodeletSetName, JBPF_CODELETSET_NAME_LEN - 1);
++
++    const int rc = jbpf_lcm_ipc_send_codeletset_unload_req(&address, &unload_req);
++    if (rc != 0) {
++        std::fprintf(stderr, "[SlotRelay] Failed to unload codeletset '%s' (rc=%d)\n", kCodeletSetName, rc);
++    } else {
++        std::printf("[SlotRelay] Codeletset '%s' unloaded: the stock scheduler runs\n", kCodeletSetName);
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Main loop
++// ---------------------------------------------------------------------------
++
++void SlotRelay::poll()
++{
++    if (queued_.load(std::memory_order_acquire) > 0) {
++        // Take the whole queue at once, then send outside the lock so that
++        // submit() never waits on a send.
++        std::deque<Control> batch;
++        {
++            std::lock_guard<std::mutex> lock(queue_mutex_);
++            batch.swap(queue_);
++            queued_.store(0, std::memory_order_release);
++        }
++
++        std::lock_guard<std::mutex> lock(io_mutex_);
++        for (Control& c : batch) {
++            // Fails when the codelet's input in the gNB is full: nothing drains
++            // it, i.e. the scheduler stopped firing the hook.
++            const int rc =
++                loaded_ ? jbpf_io_channel_send_msg(io_ctx_, &control_stream_id_, c.data.data(), c.bytes) : -1;
++            if (rc == 0) {
++                sent_.fetch_add(1, std::memory_order_relaxed);
++            } else {
++                send_failed_.fetch_add(1, std::memory_order_relaxed);
++            }
++        }
++    }
++
++    maybe_print_counters();
++}
++
++void SlotRelay::maybe_print_counters()
++{
++    const uint64_t total = received_.load(std::memory_order_relaxed) + telemetry_msgs_.load(std::memory_order_relaxed);
++    if (total == printed_total_) {
++        return;  // nothing new
++    }
++
++    const auto now = std::chrono::steady_clock::now();
++    if (now - last_print_ < std::chrono::seconds(10)) {
++        return;
++    }
++    last_print_    = now;
++    printed_total_ = total;
++    std::printf("%s\n", summary().c_str());
++    std::fflush(stdout);
++}
++
++std::string SlotRelay::summary() const
++{
++    char line[256];
++    std::snprintf(line, sizeof(line),
++                  "[SlotRelay] telemetry messages %lu; controls received %lu, sent %lu, rejected %lu, send failed %lu",
++                  static_cast<unsigned long>(telemetry_msgs_.load(std::memory_order_relaxed)),
++                  static_cast<unsigned long>(received_.load(std::memory_order_relaxed)),
++                  static_cast<unsigned long>(sent_.load(std::memory_order_relaxed)),
++                  static_cast<unsigned long>(rejected_.load(std::memory_order_relaxed)),
++                  static_cast<unsigned long>(send_failed_.load(std::memory_order_relaxed)));
++    return line;
++}
++
++}  // namespace e3sm_pipeline
+diff --git a/src/e3sm/slot_relay.h b/src/e3sm/slot_relay.h
+new file mode 100644
+index 0000000..7c992b3
+--- /dev/null
++++ b/src/e3sm/slot_relay.h
+@@ -0,0 +1,157 @@
++/*
++ * SlotRelay — the jbpf side of the slot service model (RAN function 3).
++ *
++ * It loads a set of codelets named in the configuration and moves their
++ * messages without reading them:
++ *
++ *   telemetry  A codelet's output channel is a telemetry stream. The main loop
++ *              (the dispatcher) hands every message of it to the telemetry
++ *              handler, with the telemetry id the configuration gave the
++ *              stream.
++ *   control    One codelet may have a control input. E3SMSlot queues each
++ *              control on libe3's inbound thread with submit(); the main loop
++ *              calls poll(), which writes every queued control to that input,
++ *              oldest first. jbpf requires the thread that owns the io context
++ *              for the send, which is why it happens there.
++ *
++ * Unlike PrbBlockRelay, a control never replaces an earlier one: each carries
++ * its own target slot, and the gNB's slot mailbox decides what to do with it.
++ *
++ * The codelets are loaded on the first RAN function 3 subscription and unloaded
++ * on the last. With no codelet on the gNB's control hook the stock scheduler
++ * runs, so unloading ends every control in force.
++ *
++ * The relay knows a message only by its size. The layouts are an agreement
++ * between the codelets and the dApp.
++ */
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <mutex>
++#include <string>
++#include <vector>
++
++extern "C" {
++#include "jbpf_io.h"
++#include "jbpf_io_channel.h"
++#include "jbpf_common.h"
++}
++
++#include "jbpf_dispatcher.h"
++
++namespace e3sm_pipeline {
++
++class SlotRelay {
++public:
++    // The largest message a stream or the control input may carry.
++    static constexpr std::size_t kMaxMsgBytes = 2048;
++
++    // One codelet of the set.
++    struct Codelet {
++        std::string name;    // codelet name inside the set
++        std::string object;  // .o file, relative to codelet_dir
++        std::string hook;    // gNB hook it attaches to
++
++        // Telemetry stream: the codelet's output channel. Empty = none.
++        std::string out_channel;
++        uint32_t    telemetry_id = 0;
++        uint32_t    out_bytes    = 0;  // size of one message
++
++        // Control input channel. Empty = none. At most one codelet has it.
++        std::string in_channel;
++        uint32_t    in_bytes = 0;  // size of one control
++    };
++
++    struct Config {
++        std::string          lcm_socket_path;  // jbpf LCM socket of the gNB
++        std::string          codelet_dir;      // where the .o files are
++        std::vector<Codelet> codelets;
++    };
++
++    // Main loop: one message of telemetry stream `telemetry_id`.
++    using TelemetryHandler = std::function<void(uint32_t telemetry_id, const void* data, uint32_t bytes)>;
++
++    SlotRelay(jbpf_io_ctx* io_ctx, JbpfDispatcher& dispatcher, Config cfg);
++    ~SlotRelay();
++
++    SlotRelay(const SlotRelay&)            = delete;
++    SlotRelay& operator=(const SlotRelay&) = delete;
++
++    // E3SMSlot, before the agent starts.
++    void set_telemetry_handler(TelemetryHandler handler) { telemetry_ = std::move(handler); }
++
++    // E3SMSlot::start()/stop(), on libe3's thread. start() loads the codelets;
++    // stop() unloads them.
++    bool start();
++    void stop();
++    bool is_running() const { return running_.load(std::memory_order_acquire); }
++
++    // Size of one control, 0 when no codelet has a control input.
++    uint32_t control_bytes() const { return control_bytes_; }
++    // Telemetry streams, for the RAN function data.
++    const std::vector<Codelet>& codelets() const { return config_.codelets; }
++
++    // E3SMSlot, libe3's inbound thread. Queues one control. False when it
++    // cannot go to the gNB: codelets not loaded, wrong size, or queue full.
++    bool submit(const uint8_t* data, std::size_t bytes);
++
++    // Main loop, the thread that owns io_ctx.
++    void poll();
++
++    // One line with the counters, for the shutdown summary.
++    std::string summary() const;
++
++private:
++    struct Control {
++        uint32_t                          bytes = 0;
++        std::array<uint8_t, kMaxMsgBytes> data;
++    };
++
++    bool load_codelets();
++    void unload_codelets();
++    void maybe_print_counters();
++
++    static struct jbpf_io_stream_id make_stream_id(unsigned codelet_index, bool is_input);
++
++    jbpf_io_ctx*     io_ctx_;
++    JbpfDispatcher&  dispatcher_;
++    Config           config_;
++    TelemetryHandler telemetry_;
++
++    // Stream ids, one per codelet index; used only where the codelet has the
++    // channel.
++    std::vector<struct jbpf_io_stream_id> out_stream_ids_;
++    struct jbpf_io_stream_id              control_stream_id_ {};
++    uint32_t                              control_bytes_ = 0;
++
++    // Filled by submit(), drained by poll(). `queued_` mirrors its size so that
++    // poll(), which runs in a busy loop, skips the lock when it is empty.
++    static constexpr std::size_t kQueueDepth = 256;
++    std::mutex                   queue_mutex_;
++    std::deque<Control>          queue_;
++    std::atomic<std::size_t>     queued_{0};
++
++    // A send and the unload never overlap: poll() sends and stop() unloads
++    // under this lock, on different threads.
++    std::mutex        io_mutex_;
++    bool              loaded_ = false;  // under io_mutex_
++    std::atomic<bool> running_{false};
++
++    // Counters, cumulative.
++    std::atomic<uint64_t> telemetry_msgs_{0};  // messages handed to the handler
++    std::atomic<uint64_t> received_{0};        // controls submitted
++    std::atomic<uint64_t> sent_{0};            // controls written to the codelet
++    std::atomic<uint64_t> rejected_{0};        // not loaded, wrong size, queue full
++    std::atomic<uint64_t> send_failed_{0};     // the codelet's input was full
++
++    // poll() only: the counters line is printed at most every 10 seconds.
++    std::chrono::steady_clock::time_point last_print_{};
++    uint64_t                              printed_total_ = 0;
++};
++
++}  // namespace e3sm_pipeline
+diff --git a/src/e3sm/sm_slot/e3sm_slot.cpp b/src/e3sm/sm_slot/e3sm_slot.cpp
+new file mode 100644
+index 0000000..781d812
+--- /dev/null
++++ b/src/e3sm/sm_slot/e3sm_slot.cpp
+@@ -0,0 +1,123 @@
++/*
++ * E3SMSlot — RF=3. See the header for the contract.
++ */
++
++#include "e3sm_slot.h"
++
++#include <cstdio>
++#include <cstring>
++
++std::vector<uint32_t> E3SMSlot::telemetry_ids() const {
++    std::vector<uint32_t> ids;
++    for (const auto& c : relay_.codelets()) {
++        if (!c.out_channel.empty()) {
++            ids.push_back(c.telemetry_id);
++        }
++    }
++    return ids;
++}
++
++std::vector<uint32_t> E3SMSlot::control_ids() const {
++    if (relay_.control_bytes() == 0) {
++        return {};
++    }
++    return {E3SM_SLOT_CONTROL_SLOT};
++}
++
++libe3::ErrorCode E3SMSlot::init() {
++    relay_.set_telemetry_handler(
++        [this](uint32_t telemetry_id, const void* data, uint32_t bytes) { on_telemetry(telemetry_id, data, bytes); });
++    return libe3::ErrorCode::SUCCESS;
++}
++
++void E3SMSlot::destroy() { stop(); }
++
++libe3::ErrorCode E3SMSlot::start() {
++    if (running_.load(std::memory_order_acquire)) {
++        return libe3::ErrorCode::SUCCESS;
++    }
++    if (!relay_.start()) {
++        return libe3::ErrorCode::INTERNAL_ERROR;
++    }
++    running_.store(true, std::memory_order_release);
++    std::printf("[E3SMSlot] Started - codelets loaded\n");
++    std::fflush(stdout);
++    return libe3::ErrorCode::SUCCESS;
++}
++
++void E3SMSlot::stop() {
++    if (!running_.exchange(false, std::memory_order_acq_rel)) {
++        return;
++    }
++    relay_.stop();
++    std::printf("[E3SMSlot] Stopped\n");
++    std::fflush(stdout);
++}
++
++std::vector<uint8_t> E3SMSlot::ran_function_data() const {
++    std::string json = "{\"name\":\"slot_sm\",\"version\":" + std::to_string(E3SM_SLOT_VERSION) + ",\"telemetry\":[";
++    bool        first = true;
++    for (const auto& c : relay_.codelets()) {
++        if (c.out_channel.empty()) {
++            continue;
++        }
++        json += std::string(first ? "" : ",") + "{\"id\":" + std::to_string(c.telemetry_id) + ",\"name\":\"" +
++                c.name + "\",\"hook\":\"" + c.hook + "\",\"bytes\":" + std::to_string(c.out_bytes) + "}";
++        first = false;
++    }
++    json += "],\"controls\":[";
++    if (relay_.control_bytes() != 0) {
++        json += "{\"id\":" + std::to_string(E3SM_SLOT_CONTROL_SLOT) + ",\"bytes\":" +
++                std::to_string(relay_.control_bytes()) + "}";
++    }
++    json += "]}";
++    return std::vector<uint8_t>(json.begin(), json.end());
++}
++
++void E3SMSlot::on_telemetry(uint32_t telemetry_id, const void* data, uint32_t bytes) {
++    if (!running_.load(std::memory_order_acquire)) {
++        return;
++    }
++    const std::vector<uint32_t> subscribers = get_subscribers();
++    if (subscribers.empty()) {
++        return;
++    }
++
++    struct e3sm_slot_hdr hdr;
++    hdr.magic        = E3SM_SLOT_MAGIC;
++    hdr.version      = E3SM_SLOT_VERSION;
++    hdr.reserved     = 0;
++    hdr.telemetry_id = static_cast<uint16_t>(telemetry_id);
++    hdr.length       = static_cast<uint16_t>(bytes);
++
++    std::vector<uint8_t> payload(sizeof(hdr) + bytes);
++    std::memcpy(payload.data(), &hdr, sizeof(hdr));
++    std::memcpy(payload.data() + sizeof(hdr), data, bytes);
++
++    for (std::size_t i = 0; i < subscribers.size(); i++) {
++        // The last subscriber takes the buffer; the others get a copy.
++        emit_outbound(make_indication_pdu(subscribers[i], RAN_FUNCTION_ID,
++                                          i + 1 == subscribers.size() ? std::move(payload) : payload));
++    }
++}
++
++libe3::ErrorCode E3SMSlot::handle_control_action(
++    uint32_t request_message_id,
++    const libe3::DAppControlAction& action)
++{
++    if (action.control_identifier != E3SM_SLOT_CONTROL_SLOT) {
++        std::fprintf(stderr, "[E3SMSlot] Rejected control id %u from dApp %u: only %u is handled\n",
++                     action.control_identifier, action.dapp_identifier, E3SM_SLOT_CONTROL_SLOT);
++        emit_outbound(make_message_ack_pdu(request_message_id, libe3::ResponseCode::NEGATIVE));
++        return libe3::ErrorCode::SM_ERROR_INVALID_PARAM;
++    }
++
++    if (!relay_.submit(action.action_data.data(), action.action_data.size())) {
++        // Wrong size, codelets not loaded, or the queue to the gNB is full.
++        emit_outbound(make_message_ack_pdu(request_message_id, libe3::ResponseCode::NEGATIVE));
++        return libe3::ErrorCode::INTERNAL_ERROR;
++    }
++
++    // Accepted: no ACK. The gNB's outcome for this control is the answer.
++    return libe3::ErrorCode::SUCCESS;
++}
+diff --git a/src/e3sm/sm_slot/e3sm_slot.h b/src/e3sm/sm_slot/e3sm_slot.h
+new file mode 100644
+index 0000000..8f89b30
+--- /dev/null
++++ b/src/e3sm/sm_slot/e3sm_slot.h
+@@ -0,0 +1,73 @@
++/*
++ * E3SMSlot — slot service model (RAN function 3).
++ *
++ * Per-slot telemetry out and slot-targeted controls in, for dApps that decide
++ * something for a named slot (a scheduler, for one). The slot timing is not
++ * here: a control names its target slot, and the gNB's slot mailbox applies it
++ * in exactly that slot or reports why it did not. This model only carries the
++ * messages, and it does not read them:
++ *
++ *   telemetry  Every message of every telemetry stream SlotRelay loads goes to
++ *              every subscribed dApp as one indication: e3sm_slot_hdr with the
++ *              stream's telemetry id, then the codelet's bytes.
++ *   control    A control (control id 1) is checked for its size and queued for
++ *              the control codelet. An accepted control is not acknowledged:
++ *              the answer is the outcome the gNB reports for it, which comes
++ *              back as telemetry. A refused control gets a negative ACK.
++ *
++ * Which codelets, streams and sizes exist is configuration (slot_sm in the
++ * controller's YAML), so a new stream needs a codelet and a configuration
++ * entry, and no change here.
++ *
++ * The SM starts on the first dApp subscription and stops on the last: start()
++ * loads the codelets, stop() unloads them, after which the stock scheduler
++ * runs.
++ */
++#ifndef E3_SM_SLOT_H
++#define E3_SM_SLOT_H
++
++#include "e3sm/slot_relay.h"
++#include "e3sm_slot_wire.h"
++
++#include <libe3/libe3.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++class E3SMSlot : public libe3::ServiceModel {
++public:
++    static constexpr uint32_t RAN_FUNCTION_ID = E3SM_SLOT_RAN_FUNCTION_ID;
++
++    explicit E3SMSlot(e3sm_pipeline::SlotRelay& relay) : relay_(relay) {}
++
++    std::string name() const override { return "Slot Service Model"; }
++    uint32_t    version() const override { return E3SM_SLOT_VERSION; }
++    uint32_t    ran_function_id() const override { return RAN_FUNCTION_ID; }
++    std::vector<uint32_t> telemetry_ids() const override;
++    std::vector<uint32_t> control_ids() const override;
++
++    libe3::ErrorCode init() override;
++    void             destroy() override;
++    libe3::ErrorCode start() override;
++    void             stop() override;
++    bool             is_running() const override { return running_.load(std::memory_order_acquire); }
++
++    // A JSON object, whatever the agent's encoding: the name, the version, and
++    // one entry per telemetry stream and per control with its size in bytes.
++    std::vector<uint8_t> ran_function_data() const override;
++
++    libe3::ErrorCode handle_control_action(
++        uint32_t request_message_id,
++        const libe3::DAppControlAction& action) override;
++
++private:
++    // Main loop (SlotRelay): one message of a telemetry stream.
++    void on_telemetry(uint32_t telemetry_id, const void* data, uint32_t bytes);
++
++    e3sm_pipeline::SlotRelay& relay_;
++    std::atomic<bool>         running_{false};
++};
++
++#endif /* E3_SM_SLOT_H */
+diff --git a/src/e3sm/sm_slot/e3sm_slot_wire.h b/src/e3sm/sm_slot/e3sm_slot_wire.h
+new file mode 100644
+index 0000000..c0cb9df
+--- /dev/null
++++ b/src/e3sm/sm_slot/e3sm_slot_wire.h
+@@ -0,0 +1,39 @@
++/*
++ * Wire format of the slot service model (RAN function 3).
++ *
++ * Indication (RAN -> dApp): e3sm_slot_hdr, then `length` bytes exactly as the
++ * codelet of that telemetry stream wrote them. The controller does not read
++ * them.
++ *
++ * Control (dApp -> RAN): the bytes of one control, exactly as the control
++ * codelet expects them, with no header. The E3AP control identifier says which
++ * kind of control it is.
++ *
++ * All integers are little endian. The dApp side of this is
++ * bringup/edgeric/muapp_host/edgeric_rt/e3_transport.py in ocudu-jbpf.
++ */
++#ifndef E3SM_SLOT_WIRE_H
++#define E3SM_SLOT_WIRE_H
++
++#include <stdint.h>
++
++#define E3SM_SLOT_RAN_FUNCTION_ID (3)
++#define E3SM_SLOT_MAGIC           (0x5E37)
++#define E3SM_SLOT_VERSION         (1)
++
++/* Control identifiers. */
++#define E3SM_SLOT_CONTROL_SLOT (1) /* a control for the gNB's slot mailbox */
++
++struct e3sm_slot_hdr {
++    uint16_t magic;        /* E3SM_SLOT_MAGIC */
++    uint8_t  version;      /* E3SM_SLOT_VERSION */
++    uint8_t  reserved;
++    uint16_t telemetry_id; /* the stream the payload belongs to */
++    uint16_t length;       /* payload bytes after this header */
++};
++
++#ifdef __cplusplus
++static_assert(sizeof(struct e3sm_slot_hdr) == 8, "e3sm_slot_hdr layout");
++#endif
++
++#endif /* E3SM_SLOT_WIRE_H */
+-- 
+2.43.0
+

@@ -1,0 +1,709 @@
+From 097ce45f9f166da58ea294bb14fbe262e7864fb4 Mon Sep 17 00:00:00 2001
+From: narrowendrun <narendran100900@gmail.com>
+Date: Tue, 1 Dec 2026 20:11:52 -0600
+Subject: [PATCH 2/2] Slot SM: check a control's envelope, route controls by id
+
+- A control now starts with e3sm_slot_hdr, as an indication does. The model checks magic, version, id and
+  length and reads nothing after the header.
+- slot_sm.codelets[].control takes an id: any number of codelets may take controls, one control id each, so a
+  new kind of control is a codelet and a configuration entry.
+- tests/test_slot_sm.cpp covers the envelope check.
+---
+ CMakeLists.txt                    | 10 +++-
+ configs/e3_controller.yaml        | 12 ++---
+ docs/service-models.md            | 21 +++++---
+ include/e3_config.h               |  8 +--
+ src/e3_config.cpp                 | 26 ++++++----
+ src/e3_controller.cpp             |  1 +
+ src/e3sm/slot_relay.cpp           | 23 ++++++---
+ src/e3sm/slot_relay.h             | 42 +++++++++-------
+ src/e3sm/sm_slot/e3sm_slot.cpp    | 42 +++++++++++-----
+ src/e3sm/sm_slot/e3sm_slot.h      | 18 ++++---
+ src/e3sm/sm_slot/e3sm_slot_wire.h | 80 +++++++++++++++++++++++------
+ tests/test_slot_sm.cpp            | 83 +++++++++++++++++++++++++++++++
+ 12 files changed, 280 insertions(+), 86 deletions(-)
+ create mode 100644 tests/test_slot_sm.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3e2ab48..2a03d87 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -339,7 +339,8 @@ endif()
+ 
+ # ---- Unit tests ----
+ # Service Model codecs, no RAN needed. Run with ctest from the build directory,
+-# or out/bin/test_l1_kpm_sm and out/bin/test_spectrum_sm directly.
++# or out/bin/test_l1_kpm_sm, out/bin/test_spectrum_sm and out/bin/test_slot_sm
++# directly.
+ option(E3C_BUILD_TESTS "Build the unit tests" OFF)
+ 
+ if(E3C_BUILD_TESTS)
+@@ -368,4 +369,11 @@ if(E3C_BUILD_TESTS)
+   # _add_test.
+   _add_test(NAME l1_kpm_sm COMMAND test_l1_kpm_sm)
+   _add_test(NAME spectrum_sm COMMAND test_spectrum_sm)
++  # The slot SM's envelope check is header-only and needs neither libe3 nor jbpf.
++  add_executable(test_slot_sm tests/test_slot_sm.cpp)
++  target_include_directories(test_slot_sm PRIVATE ${CMAKE_SOURCE_DIR}/src)
++  set_target_properties(test_slot_sm PROPERTIES
++    RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}/bin"
++  )
++  _add_test(NAME slot_sm COMMAND test_slot_sm)
+ endif()
+diff --git a/configs/e3_controller.yaml b/configs/e3_controller.yaml
+index cdd1f73..1be26d5 100644
+--- a/configs/e3_controller.yaml
++++ b/configs/e3_controller.yaml
+@@ -225,10 +225,10 @@ prb_block:
+ # Per-slot telemetry out and slot-targeted controls in, for dApps that decide
+ # something for a named slot (a scheduler, for one). The controller loads the
+ # codelets listed here on the first RF=3 subscription and moves their messages
+-# without reading them, so it knows each stream only by its size:
+-#   telemetry  the codelet's output channel -> one indication per message,
+-#              an 8-byte header (src/e3sm/sm_slot/e3sm_slot_wire.h) + the bytes
+-#   control    one codelet's control input <- the bytes of each RF=3 control
++# without reading them, so it knows each only by its id and its size. Both
++# directions carry an 8-byte header (src/e3sm/sm_slot/e3sm_slot_wire.h):
++#   telemetry  the codelet's output channel -> one indication per message
++#   control    the codelet's control input <- each RF=3 control with that id
+ # The gNB's slot mailbox applies a control in exactly its target slot or reports
+ # why not. The codelets below are the EdgeRIC-RT ones of ocudu-jbpf
+ # (bringup/edgeric/codelets/edgeric_rt). See docs/service-models.md.
+@@ -241,9 +241,9 @@ slot_sm:
+   #     hook: mac_sched_slot_report
+   #     telemetry: {channel: out_rt_report, id: 1, bytes: 1080}
+   #   - name: rt_ctrl
+-  #     object: rt_ctrl_mbx.o
++  #     object: rt_ctrl_pass.o
+   #     hook: mac_sched_slot_ctrl
+-  #     control: {channel: rt_act_in, bytes: 168}
++  #     control: {channel: rt_actuation_in, id: 1, bytes: 176}
+   #   - name: rt_outcome
+   #     object: rt_outcome.o
+   #     hook: mac_sched_slot_control_applied
+diff --git a/docs/service-models.md b/docs/service-models.md
+index 9684ba1..d7c2eb8 100644
+--- a/docs/service-models.md
++++ b/docs/service-models.md
+@@ -129,25 +129,30 @@ enabled with `slot_sm.enabled`. The slot timing is in the gNB, not here: a
+ control names its target slot, and the gNB's slot mailbox applies it in exactly
+ that slot or reports why it did not.
+ 
+-The controller moves the messages without reading them:
++The controller reads an 8-byte envelope and nothing after it:
+ 
+ | Direction | E3AP | Payload |
+ |---|---|---|
+ | Telemetry | Indication, RF=3 | `e3sm_slot_hdr` (8 bytes: magic, version, telemetry id, length), then the bytes the codelet of that stream wrote |
+-| Control | DAppControlAction, RF=3, control id 1 | The bytes of one control, as the control codelet reads them |
++| Control | DAppControlAction, RF=3, control id N | `e3sm_slot_hdr` with control id N, then the bytes of one control, as the codelet of that control reads them |
+ 
+ - **Configuration, not code.** `slot_sm.codelets` lists each codelet with its
+-  hook, and either a telemetry stream (output channel, telemetry id, message
+-  size) or the control input (channel, message size). A new stream is a codelet
+-  and an entry there.
++  hook, and a telemetry stream (output channel, telemetry id, message size)
++  or a control input (channel, control id, message size). A new stream or a new
++  kind of control is a codelet and an entry there.
++- **The envelope is checked, the payload is not.** A control is refused when
++  its magic, version or length is wrong, when its header id differs from the
++  E3AP control identifier, when no codelet takes that id, or when its payload
++  is not the configured size. What the payload means is between the codelet
++  and the dApp.
+ - **Every control goes through.** Unlike the PRB block, a control never replaces
+   an earlier one in the controller: each has its own target slot.
+ - **No ACK for an accepted control.** The answer is the outcome the gNB reports
+-  for it, which comes back as telemetry. A control of the wrong size, or one
+-  that cannot be queued, gets a negative ACK.
++  for it, which comes back as telemetry. A refused control, or one that
++  cannot be queued, gets a negative ACK.
+ - **Encoding.** The payloads are binary, so run the agent with
+   `e3.encoding: asn1`. The RAN function data is a JSON object in both encodings:
+-  the streams and the control with their sizes.
++  the streams and the controls with their ids and sizes.
+ - **Every stream goes to every subscriber**, whichever telemetry ids it asked
+   for; the dApp picks by the header's telemetry id.
+ 
+diff --git a/include/e3_config.h b/include/e3_config.h
+index 189b178..fa92496 100644
+--- a/include/e3_config.h
++++ b/include/e3_config.h
+@@ -198,7 +198,8 @@ struct PrbBlockConfig {
+ /*
+  * The slot service model (RAN function 3): per-slot telemetry out and
+  * slot-targeted controls in, through codelets named here. The controller moves
+- * their messages without reading them, so it knows each only by its size.
++ * their messages without reading them, so it knows each only by its id and its
++ * size.
+  */
+ struct SlotSmCodelet {
+     std::string name;    /* codelet name */
+@@ -210,9 +211,10 @@ struct SlotSmCodelet {
+     uint32_t    telemetry_id = 0;
+     uint32_t    out_bytes    = 0;
+ 
+-    /* Control input channel. Empty = none. At most one codelet has it. */
++    /* Control input channel, for the controls of one control id. Empty = none. */
+     std::string in_channel;
+-    uint32_t    in_bytes = 0;
++    uint32_t    control_id = 0;
++    uint32_t    in_bytes   = 0;
+ };
+ 
+ struct SlotSmConfig {
+diff --git a/src/e3_config.cpp b/src/e3_config.cpp
+index 82ee1bb..27323cc 100644
+--- a/src/e3_config.cpp
++++ b/src/e3_config.cpp
+@@ -166,7 +166,7 @@ RadioGeometry::validate(std::string& err) const
+ }
+ 
+ /* The slot service model's codelet list: complete entries, sizes the relay can
+- * carry, distinct telemetry ids and at most one control input. */
++ * carry, distinct telemetry ids and distinct control ids. */
+ static bool
+ validate_slot_sm(const SlotSmConfig& cfg, std::string& err)
+ {
+@@ -185,7 +185,7 @@ validate_slot_sm(const SlotSmConfig& cfg, std::string& err)
+         return false;
+     }
+     std::vector<uint32_t> ids;
+-    unsigned              controls = 0;
++    std::vector<uint32_t> control_ids;
+     for (const SlotSmCodelet& c : cfg.codelets) {
+         if (c.name.empty() || c.object.empty() || c.hook.empty()) {
+             err = "slot_sm.codelets: every entry needs name, object and hook";
+@@ -206,17 +206,20 @@ validate_slot_sm(const SlotSmConfig& cfg, std::string& err)
+             ids.push_back(c.telemetry_id);
+         }
+         if (!c.in_channel.empty()) {
+-            controls++;
+-            if (c.in_bytes == 0 || c.in_bytes > kMaxMsgBytes) {
+-                err = "slot_sm.codelets[" + c.name + "].control: bytes must be 1.." + std::to_string(kMaxMsgBytes);
++            if (c.control_id == 0 || c.control_id > 0xFFFF || c.in_bytes == 0 || c.in_bytes > kMaxMsgBytes) {
++                err = "slot_sm.codelets[" + c.name + "].control: id must be 1..65535 and bytes 1.." +
++                      std::to_string(kMaxMsgBytes);
+                 return false;
+             }
++            for (const uint32_t id : control_ids) {
++                if (id == c.control_id) {
++                    err = "slot_sm.codelets: control id " + std::to_string(id) + " is used twice";
++                    return false;
++                }
++            }
++            control_ids.push_back(c.control_id);
+         }
+     }
+-    if (controls > 1) {
+-        err = "slot_sm.codelets: at most one codelet may have a control input";
+-        return false;
+-    }
+     return true;
+ }
+ 
+@@ -391,10 +394,11 @@ load_config(const std::string& path, ControllerConfig& out, std::string& err)
+                         get(tel, "bytes", codelet.out_bytes);
+                     }
+                     if (const auto ctl = c["control"]) {
+-                        if (!check_keys(ctl, "slot_sm.codelets[].control", {"channel", "bytes"}, err)) {
++                        if (!check_keys(ctl, "slot_sm.codelets[].control", {"channel", "id", "bytes"}, err)) {
+                             return false;
+                         }
+                         get(ctl, "channel", codelet.in_channel);
++                        get(ctl, "id", codelet.control_id);
+                         get(ctl, "bytes", codelet.in_bytes);
+                     }
+                     out.slot_sm.codelets.push_back(std::move(codelet));
+@@ -517,7 +521,7 @@ print_config(const ControllerConfig& cfg)
+             std::printf(", telemetry id %u (%u bytes)", c.telemetry_id, c.out_bytes);
+         }
+         if (!c.in_channel.empty()) {
+-            std::printf(", control input (%u bytes)", c.in_bytes);
++            std::printf(", control id %u (%u bytes)", c.control_id, c.in_bytes);
+         }
+         std::printf("\n");
+     }
+diff --git a/src/e3_controller.cpp b/src/e3_controller.cpp
+index 9b040a7..48507d8 100644
+--- a/src/e3_controller.cpp
++++ b/src/e3_controller.cpp
+@@ -372,6 +372,7 @@ int main(int argc, char** argv)
+             codelet.telemetry_id = c.telemetry_id;
+             codelet.out_bytes    = c.out_bytes;
+             codelet.in_channel   = c.in_channel;
++            codelet.control_id   = c.control_id;
+             codelet.in_bytes     = c.in_bytes;
+             slot_cfg.codelets.push_back(std::move(codelet));
+         }
+diff --git a/src/e3sm/slot_relay.cpp b/src/e3sm/slot_relay.cpp
+index c226317..21b893a 100644
+--- a/src/e3sm/slot_relay.cpp
++++ b/src/e3sm/slot_relay.cpp
+@@ -32,11 +32,11 @@ SlotRelay::SlotRelay(jbpf_io_ctx* io_ctx, JbpfDispatcher& dispatcher, Config cfg
+     : io_ctx_(io_ctx), dispatcher_(dispatcher), config_(std::move(cfg))
+ {
+     out_stream_ids_.resize(config_.codelets.size());
++    in_stream_ids_.resize(config_.codelets.size());
+     for (unsigned i = 0; i < config_.codelets.size(); i++) {
+         const Codelet& c = config_.codelets[i];
+         if (!c.in_channel.empty()) {
+-            control_stream_id_ = make_stream_id(i, true);
+-            control_bytes_     = c.in_bytes;
++            in_stream_ids_[i] = make_stream_id(i, true);
+         }
+         if (c.out_channel.empty()) {
+             continue;
+@@ -104,10 +104,20 @@ void SlotRelay::stop()
+     }
+ }
+ 
+-bool SlotRelay::submit(const uint8_t* data, std::size_t bytes)
++bool SlotRelay::submit(uint32_t control_id, const uint8_t* data, std::size_t bytes)
+ {
+     received_.fetch_add(1, std::memory_order_relaxed);
+-    if (!running_.load(std::memory_order_acquire) || control_bytes_ == 0 || bytes != control_bytes_) {
++
++    // The codelet that takes this control id; the list is short.
++    unsigned codelet = config_.codelets.size();
++    for (unsigned i = 0; i < config_.codelets.size(); i++) {
++        if (!config_.codelets[i].in_channel.empty() && config_.codelets[i].control_id == control_id) {
++            codelet = i;
++            break;
++        }
++    }
++    if (!running_.load(std::memory_order_acquire) || codelet == config_.codelets.size() ||
++        bytes != config_.codelets[codelet].in_bytes) {
+         rejected_.fetch_add(1, std::memory_order_relaxed);
+         return false;
+     }
+@@ -119,6 +129,7 @@ bool SlotRelay::submit(const uint8_t* data, std::size_t bytes)
+     }
+     queue_.emplace_back();
+     Control& c = queue_.back();
++    c.codelet  = codelet;
+     c.bytes    = static_cast<uint32_t>(bytes);
+     std::memcpy(c.data.data(), data, bytes);
+     queued_.store(queue_.size(), std::memory_order_release);
+@@ -150,7 +161,7 @@ bool SlotRelay::load_codelets()
+         if (!c.in_channel.empty()) {
+             desc.num_in_io_channel = 1;
+             std::strncpy(desc.in_io_channel[0].name, c.in_channel.c_str(), sizeof(desc.in_io_channel[0].name) - 1);
+-            std::memcpy(&desc.in_io_channel[0].stream_id, &control_stream_id_, sizeof(jbpf_io_stream_id_t));
++            std::memcpy(&desc.in_io_channel[0].stream_id, &in_stream_ids_[i], sizeof(jbpf_io_stream_id_t));
+             desc.in_io_channel[0].has_serde = false;
+         }
+         if (!c.out_channel.empty()) {
+@@ -210,7 +221,7 @@ void SlotRelay::poll()
+             // Fails when the codelet's input in the gNB is full: nothing drains
+             // it, i.e. the scheduler stopped firing the hook.
+             const int rc =
+-                loaded_ ? jbpf_io_channel_send_msg(io_ctx_, &control_stream_id_, c.data.data(), c.bytes) : -1;
++                loaded_ ? jbpf_io_channel_send_msg(io_ctx_, &in_stream_ids_[c.codelet], c.data.data(), c.bytes) : -1;
+             if (rc == 0) {
+                 sent_.fetch_add(1, std::memory_order_relaxed);
+             } else {
+diff --git a/src/e3sm/slot_relay.h b/src/e3sm/slot_relay.h
+index 7c992b3..ddef80e 100644
+--- a/src/e3sm/slot_relay.h
++++ b/src/e3sm/slot_relay.h
+@@ -8,11 +8,12 @@
+  *              (the dispatcher) hands every message of it to the telemetry
+  *              handler, with the telemetry id the configuration gave the
+  *              stream.
+- *   control    One codelet may have a control input. E3SMSlot queues each
+- *              control on libe3's inbound thread with submit(); the main loop
+- *              calls poll(), which writes every queued control to that input,
+- *              oldest first. jbpf requires the thread that owns the io context
+- *              for the send, which is why it happens there.
++ *   control    A codelet's input channel takes the controls of one control
++ *              id. E3SMSlot queues each control on libe3's inbound thread with
++ *              submit(); the main loop calls poll(), which writes every queued
++ *              control to the input of its id, oldest first. jbpf requires the
++ *              thread that owns the io context for the send, which is why it
++ *              happens there.
+  *
+  * Unlike PrbBlockRelay, a control never replaces an earlier one: each carries
+  * its own target slot, and the gNB's slot mailbox decides what to do with it.
+@@ -62,9 +63,10 @@ public:
+         uint32_t    telemetry_id = 0;
+         uint32_t    out_bytes    = 0;  // size of one message
+ 
+-        // Control input channel. Empty = none. At most one codelet has it.
++        // Control input channel. Empty = none.
+         std::string in_channel;
+-        uint32_t    in_bytes = 0;  // size of one control
++        uint32_t    control_id = 0;
++        uint32_t    in_bytes   = 0;  // size of one control
+     };
+ 
+     struct Config {
+@@ -91,14 +93,20 @@ public:
+     void stop();
+     bool is_running() const { return running_.load(std::memory_order_acquire); }
+ 
+-    // Size of one control, 0 when no codelet has a control input.
+-    uint32_t control_bytes() const { return control_bytes_; }
+-    // Telemetry streams, for the RAN function data.
++    // The codelets with their streams and controls, for the RAN function data.
+     const std::vector<Codelet>& codelets() const { return config_.codelets; }
+ 
+-    // E3SMSlot, libe3's inbound thread. Queues one control. False when it
+-    // cannot go to the gNB: codelets not loaded, wrong size, or queue full.
+-    bool submit(const uint8_t* data, std::size_t bytes);
++    // E3SMSlot, libe3's inbound thread. Queues one control of `control_id`.
++    // False when it cannot go to the gNB: no codelet takes that id, codelets
++    // not loaded, wrong size, or queue full.
++    bool submit(uint32_t control_id, const uint8_t* data, std::size_t bytes);
++
++    // E3SMSlot: a control it refused before submit(), for the counters.
++    void count_refused()
++    {
++        received_.fetch_add(1, std::memory_order_relaxed);
++        rejected_.fetch_add(1, std::memory_order_relaxed);
++    }
+ 
+     // Main loop, the thread that owns io_ctx.
+     void poll();
+@@ -108,7 +116,8 @@ public:
+ 
+ private:
+     struct Control {
+-        uint32_t                          bytes = 0;
++        unsigned                          codelet = 0;  // index of the codelet that takes it
++        uint32_t                          bytes   = 0;
+         std::array<uint8_t, kMaxMsgBytes> data;
+     };
+ 
+@@ -126,8 +135,7 @@ private:
+     // Stream ids, one per codelet index; used only where the codelet has the
+     // channel.
+     std::vector<struct jbpf_io_stream_id> out_stream_ids_;
+-    struct jbpf_io_stream_id              control_stream_id_ {};
+-    uint32_t                              control_bytes_ = 0;
++    std::vector<struct jbpf_io_stream_id> in_stream_ids_;
+ 
+     // Filled by submit(), drained by poll(). `queued_` mirrors its size so that
+     // poll(), which runs in a busy loop, skips the lock when it is empty.
+@@ -146,7 +154,7 @@ private:
+     std::atomic<uint64_t> telemetry_msgs_{0};  // messages handed to the handler
+     std::atomic<uint64_t> received_{0};        // controls submitted
+     std::atomic<uint64_t> sent_{0};            // controls written to the codelet
+-    std::atomic<uint64_t> rejected_{0};        // not loaded, wrong size, queue full
++    std::atomic<uint64_t> rejected_{0};        // bad envelope, unknown id, wrong size, not loaded, queue full
+     std::atomic<uint64_t> send_failed_{0};     // the codelet's input was full
+ 
+     // poll() only: the counters line is printed at most every 10 seconds.
+diff --git a/src/e3sm/sm_slot/e3sm_slot.cpp b/src/e3sm/sm_slot/e3sm_slot.cpp
+index 781d812..725d495 100644
+--- a/src/e3sm/sm_slot/e3sm_slot.cpp
++++ b/src/e3sm/sm_slot/e3sm_slot.cpp
+@@ -18,10 +18,13 @@ std::vector<uint32_t> E3SMSlot::telemetry_ids() const {
+ }
+ 
+ std::vector<uint32_t> E3SMSlot::control_ids() const {
+-    if (relay_.control_bytes() == 0) {
+-        return {};
++    std::vector<uint32_t> ids;
++    for (const auto& c : relay_.codelets()) {
++        if (!c.in_channel.empty()) {
++            ids.push_back(c.control_id);
++        }
+     }
+-    return {E3SM_SLOT_CONTROL_SLOT};
++    return ids;
+ }
+ 
+ libe3::ErrorCode E3SMSlot::init() {
+@@ -66,9 +69,14 @@ std::vector<uint8_t> E3SMSlot::ran_function_data() const {
+         first = false;
+     }
+     json += "],\"controls\":[";
+-    if (relay_.control_bytes() != 0) {
+-        json += "{\"id\":" + std::to_string(E3SM_SLOT_CONTROL_SLOT) + ",\"bytes\":" +
+-                std::to_string(relay_.control_bytes()) + "}";
++    first = true;
++    for (const auto& c : relay_.codelets()) {
++        if (c.in_channel.empty()) {
++            continue;
++        }
++        json += std::string(first ? "" : ",") + "{\"id\":" + std::to_string(c.control_id) + ",\"name\":\"" +
++                c.name + "\",\"hook\":\"" + c.hook + "\",\"bytes\":" + std::to_string(c.in_bytes) + "}";
++        first = false;
+     }
+     json += "]}";
+     return std::vector<uint8_t>(json.begin(), json.end());
+@@ -87,7 +95,7 @@ void E3SMSlot::on_telemetry(uint32_t telemetry_id, const void* data, uint32_t by
+     hdr.magic        = E3SM_SLOT_MAGIC;
+     hdr.version      = E3SM_SLOT_VERSION;
+     hdr.reserved     = 0;
+-    hdr.telemetry_id = static_cast<uint16_t>(telemetry_id);
++    hdr.id           = static_cast<uint16_t>(telemetry_id);
+     hdr.length       = static_cast<uint16_t>(bytes);
+ 
+     std::vector<uint8_t> payload(sizeof(hdr) + bytes);
+@@ -105,15 +113,25 @@ libe3::ErrorCode E3SMSlot::handle_control_action(
+     uint32_t request_message_id,
+     const libe3::DAppControlAction& action)
+ {
+-    if (action.control_identifier != E3SM_SLOT_CONTROL_SLOT) {
+-        std::fprintf(stderr, "[E3SMSlot] Rejected control id %u from dApp %u: only %u is handled\n",
+-                     action.control_identifier, action.dapp_identifier, E3SM_SLOT_CONTROL_SLOT);
++    // The envelope is all this model reads of a control.
++    const uint8_t*           data     = action.action_data.data();
++    const std::size_t        bytes    = action.action_data.size();
++    const e3sm_slot_envelope envelope = e3sm_slot_check_control(data, bytes, action.control_identifier);
++    if (envelope != e3sm_slot_envelope::ok) {
++        // Not once per control: a dApp with the wrong format sends one every slot.
++        if (bad_envelopes_.fetch_add(1, std::memory_order_relaxed) == 0) {
++            std::fprintf(stderr, "[E3SMSlot] Refused control id %u from dApp %u: %s (further ones are counted)\n",
++                         action.control_identifier, action.dapp_identifier, e3sm_slot_envelope_text(envelope));
++        }
++        relay_.count_refused();
+         emit_outbound(make_message_ack_pdu(request_message_id, libe3::ResponseCode::NEGATIVE));
+         return libe3::ErrorCode::SM_ERROR_INVALID_PARAM;
+     }
+ 
+-    if (!relay_.submit(action.action_data.data(), action.action_data.size())) {
+-        // Wrong size, codelets not loaded, or the queue to the gNB is full.
++    if (!relay_.submit(action.control_identifier, data + sizeof(struct e3sm_slot_hdr),
++                       bytes - sizeof(struct e3sm_slot_hdr))) {
++        // No codelet takes this control id, wrong size, codelets not loaded, or
++        // the queue to the gNB is full.
+         emit_outbound(make_message_ack_pdu(request_message_id, libe3::ResponseCode::NEGATIVE));
+         return libe3::ErrorCode::INTERNAL_ERROR;
+     }
+diff --git a/src/e3sm/sm_slot/e3sm_slot.h b/src/e3sm/sm_slot/e3sm_slot.h
+index 8f89b30..1dacbc1 100644
+--- a/src/e3sm/sm_slot/e3sm_slot.h
++++ b/src/e3sm/sm_slot/e3sm_slot.h
+@@ -10,14 +10,17 @@
+  *   telemetry  Every message of every telemetry stream SlotRelay loads goes to
+  *              every subscribed dApp as one indication: e3sm_slot_hdr with the
+  *              stream's telemetry id, then the codelet's bytes.
+- *   control    A control (control id 1) is checked for its size and queued for
+- *              the control codelet. An accepted control is not acknowledged:
+- *              the answer is the outcome the gNB reports for it, which comes
+- *              back as telemetry. A refused control gets a negative ACK.
++ *   control    A control starts with the same e3sm_slot_hdr. Its envelope
++ *              (magic, version, id, length) and its size are checked, and the
++ *              bytes after the header are queued for the codelet the
++ *              configuration gave that control id. An accepted control is not
++ *              acknowledged: the answer is the outcome the gNB reports for it,
++ *              which comes back as telemetry. A refused control gets a
++ *              negative ACK.
+  *
+- * Which codelets, streams and sizes exist is configuration (slot_sm in the
+- * controller's YAML), so a new stream needs a codelet and a configuration
+- * entry, and no change here.
++ * Which codelets, streams, controls and sizes exist is configuration (slot_sm
++ * in the controller's YAML), so a new stream or a new control needs a codelet
++ * and a configuration entry, and no change here.
+  *
+  * The SM starts on the first dApp subscription and stops on the last: start()
+  * loads the codelets, stop() unloads them, after which the stock scheduler
+@@ -68,6 +71,7 @@ private:
+ 
+     e3sm_pipeline::SlotRelay& relay_;
+     std::atomic<bool>         running_{false};
++    std::atomic<uint64_t>     bad_envelopes_{0};
+ };
+ 
+ #endif /* E3_SM_SLOT_H */
+diff --git a/src/e3sm/sm_slot/e3sm_slot_wire.h b/src/e3sm/sm_slot/e3sm_slot_wire.h
+index c0cb9df..34e70f9 100644
+--- a/src/e3sm/sm_slot/e3sm_slot_wire.h
++++ b/src/e3sm/sm_slot/e3sm_slot_wire.h
+@@ -1,16 +1,19 @@
+ /*
+  * Wire format of the slot service model (RAN function 3).
+  *
+- * Indication (RAN -> dApp): e3sm_slot_hdr, then `length` bytes exactly as the
+- * codelet of that telemetry stream wrote them. The controller does not read
+- * them.
++ * Both directions start with the same 8-byte envelope, e3sm_slot_hdr:
+  *
+- * Control (dApp -> RAN): the bytes of one control, exactly as the control
+- * codelet expects them, with no header. The E3AP control identifier says which
+- * kind of control it is.
++ *   Indication (RAN -> dApp): the header with the telemetry id of the stream,
++ *   then `length` bytes exactly as the codelet of that stream wrote them.
+  *
+- * All integers are little endian. The dApp side of this is
+- * bringup/edgeric/muapp_host/edgeric_rt/e3_transport.py in ocudu-jbpf.
++ *   Control (dApp -> RAN): the header with the control id, then `length` bytes
++ *   exactly as the codelet of that control reads them. The id must equal the
++ *   E3AP control identifier of the message.
++ *
++ * The controller reads the envelope and nothing after it: which bytes follow
++ * is an agreement between the codelet and the dApp. All integers are little
++ * endian. The dApp side of this is RtE3 in
++ * bringup/edgeric/muapp_host/edgeric_rt/rte2.py in ocudu-jbpf.
+  */
+ #ifndef E3SM_SLOT_WIRE_H
+ #define E3SM_SLOT_WIRE_H
+@@ -21,19 +24,66 @@
+ #define E3SM_SLOT_MAGIC           (0x5E37)
+ #define E3SM_SLOT_VERSION         (1)
+ 
+-/* Control identifiers. */
+-#define E3SM_SLOT_CONTROL_SLOT (1) /* a control for the gNB's slot mailbox */
+-
+ struct e3sm_slot_hdr {
+-    uint16_t magic;        /* E3SM_SLOT_MAGIC */
+-    uint8_t  version;      /* E3SM_SLOT_VERSION */
++    uint16_t magic;    /* E3SM_SLOT_MAGIC */
++    uint8_t  version;  /* E3SM_SLOT_VERSION */
+     uint8_t  reserved;
+-    uint16_t telemetry_id; /* the stream the payload belongs to */
+-    uint16_t length;       /* payload bytes after this header */
++    uint16_t id;       /* telemetry id (indication) or control id (control) */
++    uint16_t length;   /* payload bytes after this header */
+ };
+ 
+ #ifdef __cplusplus
+ static_assert(sizeof(struct e3sm_slot_hdr) == 8, "e3sm_slot_hdr layout");
++
++#include <cstddef>
++#include <cstring>
++
++/* Why the envelope of a control was refused. */
++enum class e3sm_slot_envelope {
++    ok,
++    too_short,   /* fewer bytes than the header */
++    bad_magic,
++    bad_version,
++    bad_id,      /* header id is not the E3AP control identifier */
++    bad_length,  /* header length is not the number of bytes that follow */
++};
++
++/* Checks the envelope of a control that arrived with E3AP control identifier
++ * `control_id`. On ok, the payload is the bytes after the header. */
++inline e3sm_slot_envelope e3sm_slot_check_control(const uint8_t* data, std::size_t bytes, uint32_t control_id)
++{
++    struct e3sm_slot_hdr hdr;
++    if (bytes < sizeof(hdr)) {
++        return e3sm_slot_envelope::too_short;
++    }
++    std::memcpy(&hdr, data, sizeof(hdr));
++    if (hdr.magic != E3SM_SLOT_MAGIC) {
++        return e3sm_slot_envelope::bad_magic;
++    }
++    if (hdr.version != E3SM_SLOT_VERSION) {
++        return e3sm_slot_envelope::bad_version;
++    }
++    if (hdr.id != control_id) {
++        return e3sm_slot_envelope::bad_id;
++    }
++    if (hdr.length != bytes - sizeof(hdr)) {
++        return e3sm_slot_envelope::bad_length;
++    }
++    return e3sm_slot_envelope::ok;
++}
++
++inline const char* e3sm_slot_envelope_text(e3sm_slot_envelope e)
++{
++    switch (e) {
++        case e3sm_slot_envelope::ok:          return "ok";
++        case e3sm_slot_envelope::too_short:   return "shorter than the header";
++        case e3sm_slot_envelope::bad_magic:   return "wrong magic";
++        case e3sm_slot_envelope::bad_version: return "wrong version";
++        case e3sm_slot_envelope::bad_id:      return "header id differs from the E3AP control identifier";
++        case e3sm_slot_envelope::bad_length:  return "header length differs from the payload size";
++    }
++    return "?";
++}
+ #endif
+ 
+ #endif /* E3SM_SLOT_WIRE_H */
+diff --git a/tests/test_slot_sm.cpp b/tests/test_slot_sm.cpp
+new file mode 100644
+index 0000000..68a0b4b
+--- /dev/null
++++ b/tests/test_slot_sm.cpp
+@@ -0,0 +1,83 @@
++/*
++ * Tests of the slot service model's envelope (src/e3sm/sm_slot/e3sm_slot_wire.h).
++ *
++ * Build with -DE3C_BUILD_TESTS=ON and run with ctest, or directly:
++ *   out/bin/test_slot_sm
++ *
++ * The control bytes are written out by hand, little endian, as a dApp packs
++ * them ("<HBBHH" in RtE3, rte2.py of ocudu-jbpf), so the test does not agree
++ * with the struct by construction.
++ */
++
++#include "e3sm/sm_slot/e3sm_slot_wire.h"
++
++#include <cstdio>
++#include <string>
++#include <vector>
++
++static int g_failures = 0;
++
++static void check(bool condition, const std::string& what)
++{
++    std::printf("  %s  %s\n", condition ? "ok  " : "FAIL", what.c_str());
++    if (!condition) {
++        g_failures++;
++    }
++}
++
++// Header for control id 1 and a 4-byte payload, then the payload.
++static std::vector<uint8_t> good_control()
++{
++    return {0x37, 0x5e, 0x01, 0x00, 0x01, 0x00, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef};
++}
++
++static e3sm_slot_envelope verdict(const std::vector<uint8_t>& bytes, uint32_t control_id)
++{
++    return e3sm_slot_check_control(bytes.data(), bytes.size(), control_id);
++}
++
++int main()
++{
++    std::printf("slot SM envelope\n");
++
++    check(verdict(good_control(), 1) == e3sm_slot_envelope::ok, "a well-formed control is accepted");
++
++    // The payload is never read: any bytes of the declared length pass.
++    std::vector<uint8_t> other = good_control();
++    other[8] = other[9] = other[10] = other[11] = 0x00;
++    check(verdict(other, 1) == e3sm_slot_envelope::ok, "the payload bytes do not matter");
++
++    std::vector<uint8_t> empty = {0x37, 0x5e, 0x01, 0x00, 0x07, 0x00, 0x00, 0x00};
++    check(verdict(empty, 7) == e3sm_slot_envelope::ok, "a header with no payload and length 0 is accepted");
++
++    check(verdict({0x37, 0x5e, 0x01}, 1) == e3sm_slot_envelope::too_short, "fewer than 8 bytes: too short");
++    check(verdict({}, 1) == e3sm_slot_envelope::too_short, "no bytes: too short");
++
++    std::vector<uint8_t> magic = good_control();
++    magic[0] = 0x38;
++    check(verdict(magic, 1) == e3sm_slot_envelope::bad_magic, "wrong magic");
++
++    // A raw 168-byte rt_action_msg, the format before the envelope, starts
++    // with its own magic 0xE5C1.
++    std::vector<uint8_t> raw(168, 0);
++    raw[0] = 0xc1;
++    raw[1] = 0xe5;
++    check(verdict(raw, 1) == e3sm_slot_envelope::bad_magic, "a control without the envelope is refused");
++
++    std::vector<uint8_t> version = good_control();
++    version[2] = 0x02;
++    check(verdict(version, 1) == e3sm_slot_envelope::bad_version, "wrong version");
++
++    check(verdict(good_control(), 2) == e3sm_slot_envelope::bad_id, "header id differs from the E3AP control id");
++
++    std::vector<uint8_t> longer = good_control();
++    longer.push_back(0x00);
++    check(verdict(longer, 1) == e3sm_slot_envelope::bad_length, "more bytes than the header says");
++
++    std::vector<uint8_t> shorter = good_control();
++    shorter.pop_back();
++    check(verdict(shorter, 1) == e3sm_slot_envelope::bad_length, "fewer bytes than the header says");
++
++    std::printf("%s\n", g_failures == 0 ? "all passed" : "FAILED");
++    return g_failures == 0 ? 0 : 1;
++}
+-- 
+2.43.0
+
